@@ -198,9 +198,29 @@
     "parenttype": "Mapeo Articulo SAP",
     "tipo": "map",
     "valor": null
+   },
+   {
+    "campo_erpnext": "custom_registro_sanitario",
+    "campo_sap": "U_registro",
+    "nivel": "head",
+    "parent": "Mapeo Articulo SAP",
+    "parentfield": "mapeo_articulo_sap",
+    "parenttype": "Mapeo Articulo SAP",
+    "tipo": "map",
+    "valor": null
+   },
+   {
+    "campo_erpnext": "custom_fecha_vencimiento_registro",
+    "campo_sap": "U_ExpireDate",
+    "nivel": "head",
+    "parent": "Mapeo Articulo SAP",
+    "parentfield": "mapeo_articulo_sap",
+    "parenttype": "Mapeo Articulo SAP",
+    "tipo": "map",
+    "valor": null
    }
   ],
-  "modified": "2026-11-17 11:48:22.181265",
+  "modified": "2026-12-09 09:05:36.496593",
   "name": "Mapeo Articulo SAP"
  }
 ]

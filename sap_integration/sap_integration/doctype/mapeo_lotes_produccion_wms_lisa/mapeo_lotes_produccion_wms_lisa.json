@@ -1,0 +1,50 @@
+{
+ "actions": [],
+ "creation": "2026-11-27 13:30:12.107434",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "mapeo_lotes_wms_lisa",
+  "company_detalle"
+ ],
+ "fields": [
+  {
+   "fieldname": "mapeo_lotes_wms_lisa",
+   "fieldtype": "Table",
+   "label": "Mapeo Lotes WMS LISA",
+   "options": "Mapeo campos"
+  },
+  {
+   "fieldname": "company_detalle",
+   "fieldtype": "Table",
+   "label": "Comap\u00f1ias Autorizadas",
+   "options": "Campos empresas autorizadas"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-11-27 13:31:39.137395",
+ "modified_by": "Administrator",
+ "module": "Sap Integration",
+ "name": "Mapeo lotes produccion WMS LISA",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

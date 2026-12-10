@@ -9,7 +9,8 @@
   "company",
   "doc_type",
   "date_time",
-  "enabled"
+  "enabled",
+  "mapeo_datos"
  ],
  "fields": [
   {
@@ -34,13 +35,18 @@
    "fieldname": "date_time",
    "fieldtype": "Datetime",
    "label": "date time"
+  },
+  {
+   "fieldname": "mapeo_datos",
+   "fieldtype": "Data",
+   "label": "Mapeo de datos"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-06-10 15:21:52.993434",
+ "modified": "2026-11-27 15:17:15.260661",
  "modified_by": "Administrator",
  "module": "Sap Integration",
  "name": "Campos Delta Load",

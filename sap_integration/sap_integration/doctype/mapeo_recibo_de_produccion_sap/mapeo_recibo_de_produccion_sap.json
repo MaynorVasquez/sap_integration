@@ -1,0 +1,50 @@
+{
+ "actions": [],
+ "creation": "2026-11-25 12:23:23.977437",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "mapeo_recibo_produccion",
+  "company_detalle"
+ ],
+ "fields": [
+  {
+   "fieldname": "mapeo_recibo_produccion",
+   "fieldtype": "Table",
+   "label": "Mapeo recibo de producci\u00f3n ",
+   "options": "Mapeo campos"
+  },
+  {
+   "fieldname": "company_detalle",
+   "fieldtype": "Table",
+   "label": "Compa\u00f1ias Autorizadas",
+   "options": "Campos empresas autorizadas"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-11-25 12:24:51.248534",
+ "modified_by": "Administrator",
+ "module": "Sap Integration",
+ "name": "Mapeo recibo de produccion SAP",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

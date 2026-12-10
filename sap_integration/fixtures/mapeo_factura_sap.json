@@ -363,7 +363,7 @@
     "valor": null
    },
    {
-    "campo_erpnext": "DocTime",
+    "campo_erpnext": "custom_hora_sap",
     "campo_sap": "DocTime",
     "nivel": "head",
     "parent": "Mapeo Factura SAP",
@@ -383,7 +383,7 @@
     "valor": null
    }
   ],
-  "modified": "2026-11-17 11:47:50.304003",
+  "modified": "2026-12-08 19:07:21.873761",
   "name": "Mapeo Factura SAP"
  }
 ]

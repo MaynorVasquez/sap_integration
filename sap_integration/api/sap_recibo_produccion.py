@@ -1,0 +1,636 @@
+import frappe
+import json
+import traceback
+from frappe.utils import get_datetime, getdate, today, nowdate, add_days,flt
+from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
+from sap_integration.api.sap_auth import get_credentials, login_sap
+
+
+@frappe.whitelist()
+def sincronizar_recibo_produccion(docname=None):
+    doctype_logs   = "Sincronizacion recibo de produccion SAP"
+    doctype_target = "Stock Entry"
+    doctype_mapeo  = "Mapeo recibo de produccion SAP"
+    key_sap        = "DocEntry"
+    key_erpnext    = "custom_docentry"
+    campos_delta = {
+        "create_date": "CreationDate",
+        "create_time": "DocTime",
+        "update_date": "UpdateDate",
+        "update_time": "U_UpdateTime",
+    }
+
+    config = frappe.get_doc(doctype_mapeo, docname)
+    resultados = []
+
+    for empresa in config.company_detalle:
+        resultado = procesar_empresa_individual(
+            config, empresa, docname, procesar_datos,
+            doctype_logs, doctype_target, doctype_mapeo,
+            key_sap, key_erpnext,
+            campos_delta=campos_delta,
+        )
+        resultados.append({
+            "company":   empresa.company,
+            "endpoint":  empresa.endpoint,
+            "resultado": resultado,
+        })
+
+    return resultados
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _resolver_item_erpnext(item_code_sap, company):
+    if not item_code_sap:
+        return None
+    rows = frappe.db.sql(
+        """
+        SELECT T0.name
+        FROM `tabItem` T0
+        INNER JOIN `tabItem Default` T1 ON T0.name = T1.parent
+        WHERE T0.custom_itemcode = %s AND T1.company = %s
+        LIMIT 1
+        """,
+        (item_code_sap, company),
+        as_list=True,
+    )
+    return rows[0][0] if rows else None
+
+
+def _resolver_almacen_erpnext(warehouse_sap, company):
+    if not warehouse_sap:
+        return None
+    return frappe.db.get_value(
+        "Warehouse",
+        filters={"custom_warehousecode": warehouse_sap, "company": company},
+        fieldname="name",
+    )
+
+
+def _safe_log(message, title, sap_id=None):
+    try:
+        safe_title = (title or f"Sync SE {sap_id or ''}").strip()[:140]
+        frappe.log_error(message=message, title=safe_title)
+    except Exception as log_exc:
+        print(f"[_safe_log FALLÓ] title='{safe_title}': {log_exc}")
+        print(f"[_safe_log mensaje] {message}")
+
+
+def _parse_sap_datetime(valor):
+    if not valor:
+        return None
+    dt = get_datetime(valor)
+    if dt is not None and dt.tzinfo is not None:
+        dt = dt.replace(tzinfo=None)
+    return dt
+
+
+def _get_work_order(base_entry, company):
+    if not base_entry:
+        return None
+    return frappe.db.get_value(
+        "Work Order",
+        filters={"custom_docentry": base_entry, "company": company},
+        fieldname="name",
+    )
+
+
+def _obtener_documento_completo_sap(docentry, company):
+    """
+    Bug conocido de SAP B1 Service Layer: el listado con $select omite las
+    sub-colecciones (BatchNumbers, SerialNumbers, etc.). Solo el endpoint
+    individual por DocEntry las devuelve. Mismo patrón que las facturas.
+    """
+    session = login_sap(company)
+    try:
+        _credentials, sap_url, _login_endpoint = get_credentials(company)
+        url = f"{sap_url.rstrip('/')}/InventoryGenEntries({docentry})"
+        response = session.get(url, timeout=(10, 60))
+        response.raise_for_status()
+        return response.json()
+    finally:
+        session.close()
+
+
+def _requiere_batch(lineas_sap, company):
+    """True si al menos un ítem existente en ERPNext maneja lotes."""
+    for linea in lineas_sap:
+        item_erp = _resolver_item_erpnext(linea.get("ItemCode"), company)
+        if item_erp and frappe.db.get_value("Item", item_erp, "has_batch_no"):
+            return True
+    return False
+
+
+def _es_entrada_produccion(lineas_sap):
+    """
+    True si al menos una línea viene de una Work Order / Production Order.
+    Falso = ajuste / ingreso directo de inventario.
+    """
+    for linea in lineas_sap:
+        if linea.get("BaseType") == 202:
+            return True
+        if linea.get("TreeType") == "iProductionTree":
+            return True
+    return False
+
+def _coerce_sap_value(valor, erp_field):
+    """Convierte tipos comunes de SAP para campos personalizados de línea."""
+    if valor is None:
+        return None
+
+    if isinstance(valor, str):
+        if valor == "tYES":
+            return 1
+        if valor == "tNO":
+            return 0
+        # Heurística para fechas: campo destino con 'date' en el nombre
+        # y valor con forma ISO (2026-12-07T00:00:00Z)
+        if "date" in erp_field.lower() and ("T" in valor or valor.endswith("Z")):
+            try:
+                return _parse_sap_datetime(valor)
+            except Exception:
+                return valor
+
+    return valor
+
+def _procesar_entrada_produccion(lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                                 doctype, company, sap_id):
+    base_entry = None
+    for linea in lineas_sap:
+        if linea.get("BaseType") == 202 or linea.get("TreeType") == "iProductionTree":
+            base_entry = linea.get("BaseEntry")
+            break
+    work_order = _get_work_order(base_entry, company)
+    if not work_order:
+        _safe_log(f"No existe Work Order para BaseEntry {base_entry} en {company}",
+                  f"Recibo {sap_id}: sin Work Order", sap_id=sap_id)
+        return "error"
+
+    wo_doc = frappe.get_doc("Work Order", work_order)
+    if not wo_doc.bom_no:
+        _safe_log(f"La Work Order {work_order} no tiene BOM asignado.",
+                  f"Recibo {sap_id}: WO sin BOM", sap_id=sap_id)
+        return "error"
+
+    items_stock_entry  = []
+    qty_completada     = 0.0
+    finished_marcados  = 0
+
+    wo_production_item      = wo_doc.production_item
+    wo_production_item_code = frappe.db.get_value(
+        "Item", wo_production_item, "custom_itemcode")
+
+    for linea in lineas_sap:
+        item_sap    = linea.get("ItemCode")
+        item_erp    = _resolver_item_erpnext(item_sap, company)
+        almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
+        qty_linea   = float(linea.get("Quantity", 0) or 0)
+
+        es_finished_item = False
+        if item_erp and wo_production_item:
+            if item_erp == wo_production_item:
+                es_finished_item = True
+            elif item_sap and wo_production_item_code and item_sap == wo_production_item_code:
+                es_finished_item = True
+            elif _resolver_item_erpnext(wo_production_item, company) == item_erp:
+                es_finished_item = True
+
+        if not item_erp or not almacen_erp:
+            _safe_log(f"Línea {item_sap}: ítem o almacén sin resolver "
+                      f"(item={item_erp}, almacén={almacen_erp})",
+                      f"Recibo {sap_id}: línea inválida", sap_id=sap_id)
+            continue
+
+        if es_finished_item:
+            qty_completada    += qty_linea
+            finished_marcados += 1
+
+        # ---- 1. Mapeo personalizado (campos_lineas) ----
+        item_row = {}
+        for erp_field, sap_field in campos_lineas.items():
+            valor = linea.get(sap_field)
+            if valor is not None:
+                item_row[erp_field] = _coerce_sap_value(valor, erp_field)
+
+        has_batch = frappe.db.get_value("Item", item_erp, "has_batch_no")
+        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom")
+
+        item_row.update({
+            "item_code":         item_erp,
+            "qty":               qty_linea,
+            "uom":               stock_uom,
+            "stock_uom":         stock_uom,
+            "conversion_factor": 1,
+            "is_finished_item":  1 if es_finished_item else 0,
+        })
+        if es_finished_item:
+            item_row["t_warehouse"] = almacen_erp
+        else:
+            item_row["s_warehouse"] = almacen_erp
+
+        if has_batch:
+            item_row["_has_batch"]  = True
+            item_row["_batch_data"] = linea.get("BatchNumbers") or []
+
+        items_stock_entry.append(item_row)
+
+    # Fallback fg_completed_qty (igual que tu código actual)
+    if qty_completada == 0:
+        qty_wo = flt(wo_doc.qty)
+        if qty_wo > 0:
+            qty_completada = qty_wo
+        if qty_completada == 0:
+            qty_head = flt(lista_mapeo.get("Quantity"))
+            if qty_head > 0:
+                qty_completada = qty_head
+        if qty_completada > 0 and finished_marcados == 0:
+            for row in items_stock_entry:
+                if not row.get("is_finished_item") and row.get("s_warehouse"):
+                    row["t_warehouse"] = row.pop("s_warehouse")
+                    row["is_finished_item"] = 1
+                    finished_marcados = 1
+                    break
+
+    if qty_completada == 0:
+        _safe_log(f"No se pudo determinar fg_completed_qty para recibo {sap_id}",
+                  f"Recibo {sap_id}: fg_completed_qty indeterminado", sap_id=sap_id)
+        return "error"
+
+    dato_lista = _mapear_cabecera(lista_mapeo, campos_head)
+    dato_lista.update({
+        "doctype":                 doctype,
+        "company":                 company,
+        "stock_entry_type":        "Manufacture",
+        "work_order":              work_order,
+        "bom_no":                  wo_doc.bom_no,
+        "fg_completed_qty":        qty_completada,
+        "items":                   items_stock_entry,
+        "from_bom":                1,
+        "use_multi_level_bom":     1,
+    })
+
+    existente = frappe.db.get_value(
+        doctype,
+        filters={"custom_docentry": sap_id, "company": company, "docstatus": 1},
+        fieldname="name",
+    )
+    if existente:
+        print(f"SE Manufacture {sap_id} ya existe ({existente}). Se omite.")
+        return "omitido"
+
+    doc = frappe.get_doc(dato_lista)
+    doc.flags.ignore_permissions = True
+    doc.insert()
+
+    _asignar_bundles(doc, items_stock_entry, company, sap_id)  # igual que hoy
+
+    doc.reload()
+    doc.flags.ignore_permissions = True
+    if not flt(doc.fg_completed_qty):
+        doc.fg_completed_qty = qty_completada
+        doc.db_update()
+    doc.submit()
+    frappe.db.commit()
+    print(f"SE Manufacture {sap_id} creado y enviado a SAP.")
+    return "procesado"
+
+def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                             doctype, company, sap_id):
+    items_stock_entry = []
+
+    for linea in lineas_sap:
+        item_sap    = linea.get("ItemCode")
+        item_erp    = _resolver_item_erpnext(item_sap, company)
+        almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
+        qty_linea   = float(linea.get("Quantity", 0) or 0)
+
+        if not item_erp or not almacen_erp:
+            _safe_log(f"Línea {item_sap}: ítem o almacén sin resolver "
+                      f"(item={item_erp}, almacén={almacen_erp})",
+                      f"Recibo {sap_id}: línea inválida", sap_id=sap_id)
+            continue
+
+        # ---- 1. Mapeo personalizado (campos_lineas) ----
+        item_row = {}
+        for erp_field, sap_field in campos_lineas.items():
+            valor = linea.get(sap_field)
+            if valor is not None:
+                item_row[erp_field] = _coerce_sap_value(valor, erp_field)
+
+        has_batch = frappe.db.get_value("Item", item_erp, "has_batch_no")
+        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom")
+
+        item_row.update({
+            "item_code":         item_erp,
+            "qty":               qty_linea,
+            "uom":               stock_uom,
+            "stock_uom":         stock_uom,
+            "conversion_factor": 1,
+            "t_warehouse":       almacen_erp,   # Material Receipt = destino
+        })
+        if has_batch:
+            item_row["_has_batch"]  = True
+            item_row["_batch_data"] = linea.get("BatchNumbers") or []
+
+        items_stock_entry.append(item_row)
+
+    if not items_stock_entry:
+        _safe_log("No se generó ninguna fila válida para el ajuste.",
+                  f"Recibo {sap_id}: sin ítems válidos", sap_id=sap_id)
+        return "error"
+
+    dato_lista = _mapear_cabecera(lista_mapeo, campos_head)
+    dato_lista.update({
+        "doctype":           doctype,
+        "company":           company,
+        "stock_entry_type":  "Material Receipt",
+        "items":             items_stock_entry,
+    })
+
+    existente = frappe.db.get_value(
+        doctype,
+        filters={"custom_docentry": sap_id, "company": company, "docstatus": 1},
+        fieldname="name",
+    )
+    if existente:
+        print(f"SE Material Receipt {sap_id} ya existe ({existente}). Se omite.")
+        return "omitido"
+
+    doc = frappe.get_doc(dato_lista)
+    doc.flags.ignore_permissions = True
+    doc.insert()
+
+    _asignar_bundles_material_receipt(doc, items_stock_entry, company, sap_id)
+
+    doc.reload()
+    doc.flags.ignore_permissions = True
+    doc.submit()
+    frappe.db.commit()
+    print(f"SE Material Receipt {sap_id} creado y enviado a SAP.")
+    return "procesado"
+
+
+def _mapear_cabecera(lista_mapeo, campos_head):
+    dato_lista = {}
+    for erp_field, sap_field in campos_head.items():
+        valor = lista_mapeo.get(sap_field)
+        if erp_field == "posting_date" and valor:
+            valor = _parse_sap_datetime(valor)
+        dato_lista[erp_field] = valor
+    return dato_lista
+
+def _asignar_bundles_material_receipt(doc, items_stock_entry, company, sap_id):
+    """Asigna bundles como Inward para todas las filas (Material Receipt)."""
+    batch_lookup = {}
+    for row in items_stock_entry:
+        if not row.get("_has_batch"):
+            continue
+        key = (row["item_code"], row.get("t_warehouse"))
+        batch_lookup[key] = row["_batch_data"]
+    
+    for item_row in doc.items:
+        warehouse = item_row.t_warehouse or item_row.s_warehouse
+        item_has_batch = frappe.db.get_value("Item", item_row.item_code, "has_batch_no")
+        batch_data = batch_lookup.get((item_row.item_code, warehouse)) or []
+        
+        if not batch_data:
+            for (it, _wh), data in batch_lookup.items():
+                if it == item_row.item_code and data:
+                    batch_data = data
+                    break
+        
+        if item_has_batch and not batch_data:
+            raise ValueError(
+                f"Ítem {item_row.item_code} requiere lote pero no llegó "
+                f"BatchNumbers de SAP (recibo {sap_id})."
+            )
+        if not batch_data:
+            continue
+        
+        bundle_name = crear_paquete_de_lotes(
+            item_code=item_row.item_code,
+            warehouse=warehouse,
+            lotes_sap=batch_data,
+            voucher_type="Stock Entry",
+            voucher_no=doc.name,
+            voucher_detail_no=item_row.name,
+            company=company,
+            type_of_transaction="Inward",
+        )
+        if bundle_name:
+            item_row.serial_and_batch_bundle = bundle_name
+            item_row.db_update()
+
+
+
+def _asignar_bundles(doc, items_stock_entry, company, sap_id):
+    """
+    Crea los Serial and Batch Bundles para las filas con lote y los asigna.
+    Lookup por (item_code, warehouse) con fallback por item_code (ERPNext
+    puede cambiar el warehouse durante validate).
+    """
+    batch_lookup = {}
+    for row in items_stock_entry:
+        if not row.get("_has_batch"):
+            continue
+        key = (row["item_code"], row.get("t_warehouse") or row.get("s_warehouse"))
+        batch_lookup[key] = row["_batch_data"]
+
+    for item_row in doc.items:
+        warehouse      = item_row.t_warehouse or item_row.s_warehouse
+        item_has_batch = frappe.db.get_value("Item", item_row.item_code, "has_batch_no")
+        batch_data     = batch_lookup.get((item_row.item_code, warehouse)) or []
+
+        #Fallback: si ERPNext cambió el warehouse en validate, buscar por item_code
+        if not batch_data:
+            for (it, _wh), data in batch_lookup.items():
+                if it == item_row.item_code and data:
+                    batch_data = data
+                    break
+
+        if item_has_batch and not batch_data:
+            raise ValueError(
+                f"Ítem {item_row.item_code} requiere lote pero no llegó "
+                f"BatchNumbers de SAP (recibo {sap_id})."
+            )
+
+        if not batch_data:
+            continue
+
+        type_of_transaction = "Inward" if item_row.is_finished_item else "Outward"
+        almacen_lote        = item_row.t_warehouse if item_row.is_finished_item else item_row.s_warehouse
+
+        bundle_name = crear_paquete_de_lotes(
+            item_code=item_row.item_code,
+            warehouse=almacen_lote,
+            lotes_sap=batch_data,
+            voucher_type="Stock Entry",
+            voucher_no=doc.name,
+            voucher_detail_no=item_row.name,
+            company=company,
+            type_of_transaction=type_of_transaction,
+        )
+        if bundle_name:
+            item_row.serial_and_batch_bundle = bundle_name
+            item_row.db_update()
+
+
+def crear_paquete_de_lotes(item_code, warehouse, lotes_sap,
+                           voucher_type, voucher_no, voucher_detail_no,
+                           company, type_of_transaction):
+    if type_of_transaction not in ("Inward", "Outward"):
+        frappe.throw(f"type_of_transaction inválido: {type_of_transaction}")
+
+    bundle = frappe.get_doc({
+        "doctype":             "Serial and Batch Bundle",
+        "voucher_type":        voucher_type,
+        "voucher_no":          voucher_no,
+        "voucher_detail_no":   voucher_detail_no,
+        "item_code":           item_code,
+        "warehouse":           warehouse,
+        "type_of_transaction": type_of_transaction,
+        "company":             company,
+        "has_batch_no":        1,
+    })
+
+    for lote in lotes_sap:
+        sap_batch_number = lote.get("BatchNumber")
+        if not sap_batch_number:
+            _safe_log(
+                message=json.dumps(lote, indent=2, default=str),
+                title=f"Bundle {item_code}: lote sin BatchNumber",
+            )
+            continue
+
+        batch_name = obtener_o_crear_batch(
+            item_code, lote.get("ExpiryDate"), sap_batch_number,
+        )
+        if not batch_name:
+            frappe.throw(
+                f"No se encontró el lote '{sap_batch_number}' "
+                f"para el artículo '{item_code}'."
+            )
+
+        bundle.append("entries", {
+            "batch_no":  batch_name,
+            "qty":       lote.get("Quantity"),
+            "warehouse": warehouse,
+        })
+
+    bundle.insert(ignore_permissions=True)
+    return bundle.name
+
+
+def obtener_o_crear_batch(item_code, expiry_date=None, custom_batchnum=None):
+    if not custom_batchnum:
+        return None
+
+    batch_name = frappe.db.get_value(
+        "Batch",
+        {"custom_batchnum": custom_batchnum, "item": item_code},
+        "name",
+    )
+    if batch_name:
+        return batch_name
+
+    batch_no = f"{item_code}-{custom_batchnum}"
+
+    if expiry_date:
+        expiry_date = str(expiry_date).strip()
+        if "T" in expiry_date:
+            expiry_date = expiry_date.split("T")[0]
+        if getdate(expiry_date) < getdate(today()):
+            expiry_date = add_days(getdate(nowdate()), 5)
+
+    batch_doc = frappe.get_doc({
+        "doctype":         "Batch",
+        "batch_id":        batch_no,
+        "item":            item_code,
+        "expiry_date":     expiry_date,
+        "custom_batchnum": custom_batchnum,
+    })
+    batch_doc.insert(ignore_permissions=True)
+    return batch_doc.name
+# ---------------------------------------------------------------------------
+# Proceso principal
+# ---------------------------------------------------------------------------
+
+def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages):
+    sap_key_field = mapeo_lista["key_field"]
+    erp_key_field = mapeo_lista["erp_key_field"]
+    campos_head   = mapeo_lista.get("sap_fields", {}).get("head", {})
+    campos_lineas = mapeo_lista.get("sap_fields", {}).get("DocumentLines", {})
+
+    procesados = 0
+    errores    = 0
+    omitidos   = 0
+
+    for lista_mapeo in registros_sap:
+        sap_id = None
+        try:
+            sap_id = lista_mapeo.get(sap_key_field)
+            if not sap_id:
+                _safe_log(json.dumps(lista_mapeo, indent=2, default=str),
+                          "Recibo producción sin DocEntry SAP")
+                errores += 1
+                continue
+
+            # 1. Líneas del listado
+            lineas_sap = lista_mapeo.get("DocumentLines") or []
+            if not lineas_sap:
+                _safe_log(json.dumps(lista_mapeo, indent=2, default=str),
+                          f"Recibo {sap_id}: sin líneas", sap_id=sap_id)
+                errores += 1
+                continue
+
+            # 2. Fetch por DocEntry si hay ítems con lote (aplica a ambos tipos)
+            if _requiere_batch(lineas_sap, company):
+                try:
+                    payload = _obtener_documento_completo_sap(sap_id, company)
+                    lineas_full = payload.get("DocumentLines") or []
+                    if lineas_full:
+                        lineas_sap = lineas_full
+                except Exception:
+                    _safe_log(f"Falló el fetch completo de SAP:\n{traceback.format_exc()}",
+                              f"Recibo {sap_id}: fetch completo falló", sap_id=sap_id)
+                    errores += 1
+                    continue
+
+            # 3. Dispatcher por tipo de entrada
+            if _es_entrada_produccion(lineas_sap):
+                resultado = _procesar_entrada_produccion(
+                    lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                    doctype, company, sap_id,
+                )
+            else:
+                resultado = _procesar_entrada_ajuste(
+                    lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                    doctype, company, sap_id,
+                )
+
+            if resultado == "procesado":
+                procesados += 1
+            elif resultado == "omitido":
+                omitidos += 1
+            else:
+                errores += 1
+
+        except Exception:
+            try:
+                frappe.db.rollback()
+            except Exception:
+                pass
+            _safe_log(f"Error procesando recibo {sap_id}:\n\n{traceback.format_exc()}",
+                      f"Sync SE {sap_id}", sap_id=sap_id)
+            errores += 1
+            continue
+
+    return {
+        "procesados": procesados,
+        "errores":    errores,
+        "omitidos":   omitidos,
+        "total":      len(registros_sap),
+    }
+

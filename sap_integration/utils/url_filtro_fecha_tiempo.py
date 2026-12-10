@@ -127,36 +127,3 @@ def inyectar_filtro_a_url(url_original, filtro_delta):
 
     # Convertir + nuevamente a espacios
     return unquote_plus(url_final_codificada)
-# def inyectar_filtro_a_url(url_original, filtro_delta):
-#     """
-#     Descompone la URL, anexa el filtro delta al $filter existente (si hay) y la reconstruye con espacios.
-#     """
-#     if not filtro_delta:
-#         return url_original
-
-#     partes_url = urlparse(url_original)
-#     query_params = parse_qs(partes_url.query)
-
-#     if '$filter' in query_params:
-#         filtro_existente = query_params['$filter'][0]
-#         nuevo_filtro_completo = f"({filtro_existente}) and {filtro_delta}"
-#         query_params['$filter'] = [nuevo_filtro_completo]
-#     else:
-#         query_params['$filter'] = [filtro_delta]
-
-#     # Aquí Python mete los '+' en lugar de espacios
-#     nueva_query = urlencode(query_params, doseq=True)
-
-#     url_final_codificada = urlunparse((
-#         partes_url.scheme,
-#         partes_url.netloc,
-#         partes_url.path,
-#         partes_url.params,
-#         nueva_query,
-#         partes_url.fragment
-#     ))
-
-#     # 2. MAGIA: unquote_plus limpia la cadena y transforma los '+' en espacios literales
-#     url_final_limpia = unquote_plus(url_final_codificada)
-
-#     return url_final_limpia

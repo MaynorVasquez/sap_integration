@@ -46,9 +46,10 @@ def procesar_empresa_individual(config,
 
         #2. Obtener mapeo
         mapeo_lista = mapping_blueprint1(doctype_mapeo, key_sap, key_erpnext )
+        print(f"Mapeo de campos: {doctype_mapeo}, {key_sap}, {key_erpnext}")
         if not mapeo_lista or "sap_fields" not in mapeo_lista:
             raise Exception("No se pudo obtener el mapeo de campos desde el blueprint")
-        #print(f"✔ Mapeo de campos exitoso : {json.dumps(mapeo_lista, indent=2)}")
+        #print(f"✔ Mapeo de campos exitoso: {json.dumps(mapeo_lista, indent=2)}")
 
         datos_delta = frappe.db.get_value(
             "Campos Delta Load", # <-- Nombre del DocType de la tabla HIJA
@@ -56,7 +57,8 @@ def procesar_empresa_individual(config,
                 "parent": "Delta Load Transaccionales", # El padre en un Single siempre se llama igual que el DocType
                 "company": empresa.company,   # Tu variable de empresa
                 "doc_type": doctype_target,   # Ej: "Sales Order"
-                "enabled": 1                  # Solo si está marcado el check
+                "enabled": 1,                  # Solo si está marcado el check
+                "mapeo_datos": doctype_mapeo
             },
             fieldname=["name", "date_time"],  # Traemos la fecha y el ID único de la fila
             as_dict=True

@@ -1,0 +1,107 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "creation": "2026-11-27 18:55:17.014809",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "id_transaction_log",
+  "doc_entry_sap",
+  "transaction_type",
+  "item_code",
+  "item_code_sap",
+  "batch",
+  "qty",
+  "stock_entry",
+  "status",
+  "synced_on",
+  "error"
+ ],
+ "fields": [
+  {
+   "fieldname": "id_transaction_log",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "id_transaction_log",
+   "unique": 1
+  },
+  {
+   "fieldname": "doc_entry_sap",
+   "fieldtype": "Int",
+   "label": "doc_entry_sap"
+  },
+  {
+   "fieldname": "transaction_type",
+   "fieldtype": "Data",
+   "label": "transaction_type"
+  },
+  {
+   "fieldname": "stock_entry",
+   "fieldtype": "Data",
+   "label": "stock_entry"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "status",
+   "options": "Procesado\nFallido\nOmitido"
+  },
+  {
+   "fieldname": "synced_on",
+   "fieldtype": "Datetime",
+   "label": "synced_on"
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Long Text",
+   "label": "error"
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Data",
+   "label": "item_code"
+  },
+  {
+   "fieldname": "item_code_sap",
+   "fieldtype": "Data",
+   "label": "item_code_sap"
+  },
+  {
+   "fieldname": "batch",
+   "fieldtype": "Data",
+   "label": "batch"
+  },
+  {
+   "fieldname": "qty",
+   "fieldtype": "Float",
+   "label": "qty"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-01 11:50:39.217022",
+ "modified_by": "Administrator",
+ "module": "Sap Integration",
+ "name": "SAP Transaction Log Sync",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

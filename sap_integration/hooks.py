@@ -29,17 +29,34 @@ scheduler_events = {
         ],
         #Job que se actualiza a cada 5 minutos, para buscar las nuevas ordenes de venta en sap
         "*/5 * * * *": [
-            "sap_integration.api.sap_orden_venta_erpnext.sincronizar_orden_venta_erpnext"
+            "sap_integration.api.sap_orden_venta_erpnext.sincronizar_orden_venta_erpnext",
+            "sap_integration.api.sap_orden_produccion.sincronizar_orden_produccion",
+
         ],
-        #Job que se actualiza a cada 5 minutos, para buscar las nuevas notas de entrega en sap
+        #Job que se actualiza a cada 6 minutos, para buscar las nuevas notas de entrega en sap
         "*/6 * * * *": [
             "sap_integration.api.sap_notas_entregas_erpnext.sincronizar_notas_entregas_erpnext"
         ],
-        #Job que se actualiza a cada 5 minutos, para buscar las nuevas facturas en sap
+        #Job que se actualiza a cada 7 minutos, para buscar las nuevas facturas en sap
         "*/7 * * * *": [
             "sap_integration.api.sap_facturas_erpnext.sincronizar_facturas_erpnext"
-        ]
-
+        ],
+        #Job que se actualiza a cada 10 minutos para buscar los lotes transferidos de LISA WMS a Productión, con esto consume los materiales.
+        "*/10 * * * *": [
+            "sap_integration.api.sap_transferencia_lotes_produccion_wms.sincronizar_transferencia_lotes_produccion_wms"
+        ],
+        #Job que se actualiza a cada 11 minutos para buscar los recibos de producción en SAP y crear el Stock Entry en ERPNext Adicional crea ajustes de inventario creados en SAP y los sincroniza en ERPNext
+        "*/11 * * * *": [
+            "sap_integration.api.sap_recibo_produccion.sincronizar_recibo_produccion"
+        ],
+        #job que se actualiza a cada 12 minutos para buscar las emisiones de producción en SAP y crear el Stock Entry en ERPNext Adicional crea ajustes de inventario creados en SAP y los sincroniza en ERPNext
+        "*/12 * * * *": [
+            "sap_integration.api.sap_emision_produccion_erpnext.sincronizar_emision_produccion"
+        ],
+        #job que se actualiza a las 00:00 todos los días para sincronizar el BOM de SAP a ERPNext
+        "0 0 * * *": [
+            "sap_integration.api.sap_bom.sincronizar_bom_sap"
+        ],
     }
 }
 
@@ -57,6 +74,9 @@ override_doctype_class = {
 doc_events = {
     "Sales Order": {
         "on_submit": "sap_integration.api.sap_orden_de_venta.enviar_ov"
+    },
+    "Stock Entry": {
+        "on_submit": "sap_integration.api.sap_consumo_materiales.create_proportional_consumption_entry"
     }
 }
 
@@ -78,8 +98,11 @@ fixtures = [
                 "Sales Order-custom_comentarios",
                 "Sales Order Item-custom_linenum",
                 "Sales Order-custom_docduedate",
+                "Sales Order-custom_hora_sap",
                 "Item-custom_ean",
                 "Item-custom_itemcode",
+                "Item-custom_registro_sanitario",
+                "Item-custom_fecha_vencimiento_registro",
                 "Warehouse-custom_warehousecode",
                 "Item Group-custom_number",
                 "UOM Category-custom_absentry",
@@ -95,6 +118,7 @@ fixtures = [
                 "Sales Invoice-custom_docnum",
                 "Sales Invoice-custom_docentry",
                 "Sales Invoice-custom_comments",
+                "Sales Invoice-custom_hora_sap",
                 "Sales Invoice Item-custom_linenum",
                 "Batch-custom_batchnum",
                 "Price List-custom_company",
@@ -103,11 +127,21 @@ fixtures = [
                 "Delivery Note-custom_docnum",
                 "Delivery Note-custom_docentry",
                 "Delivery Note-custom_comments",
-                "Delivery Note-custom_allow_expired_batch",
+                "Delivery Note-custom_hora_sap",
                 "Delivery Note Item-custom_linenum",
-                
-                
-
+                "Work Order-custom_docnum",
+                "Work Order-custom_docentry",
+                "Work Order-custom_docnum",
+                "Work Order Item-custom_linenumber",
+                "Work Order-custom_sap_wo_hash",
+                "Stock Entry-custom_docobjectcode",
+                "Stock Entry-custom_docentry",
+                "Stock Entry-custom_docnum",
+                "Stock Entry Detail-custom_linenum",
+                "Stock Entry Detail-custom_baseline",
+                "Stock Entry Detail-custom_baseentry",
+                "Stock Entry Detail-custom_basetype",
+                "Stock Entry Detail-custom_warehousecode",
             ]]
         ]
     },

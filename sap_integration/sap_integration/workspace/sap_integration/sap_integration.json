@@ -1,7 +1,7 @@
 {
  "charts": [],
- "content": "[{\"id\":\"0eEPkxeRf9\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\">SAP Integration</span>\",\"col\":12}},{\"id\":\"10tE37o8kY\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"UNzOXoj4D1\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuraci\u00f3n\",\"col\":4}},{\"id\":\"aQLhGKJQ05\",\"type\":\"card\",\"data\":{\"card_name\":\"Sincronizacion de datos\",\"col\":4}},{\"id\":\"TnKYAo1z4m\",\"type\":\"card\",\"data\":{\"card_name\":\"Sincronizar datos maestros\",\"col\":4}},{\"id\":\"_kdfA6VaV3\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>                          Mapeo de datos para el funcionamiento del consumo de la API</b></span>\",\"col\":12}},{\"id\":\"ZJC_5u2EfM\",\"type\":\"card\",\"data\":{\"card_name\":\"Mapeo de datos iniciales\",\"col\":4}},{\"id\":\"Bn0A-g2C5s\",\"type\":\"card\",\"data\":{\"card_name\":\"Mapeo de datos maestros\",\"col\":4}},{\"id\":\"eKVZqezt5a\",\"type\":\"card\",\"data\":{\"card_name\":\"Mapeo datos transaccionales\",\"col\":4}},{\"id\":\"l1dnW91ReA\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Historial de datos sincronizados desde SAP</b></span>\",\"col\":12}},{\"id\":\"Dz9dHk1pad\",\"type\":\"card\",\"data\":{\"card_name\":\"Datos maestros sincronizados\",\"col\":4}},{\"id\":\"4PgGpl7scu\",\"type\":\"card\",\"data\":{\"card_name\":\"Logs transaccionales\",\"col\":4}}]",
- "creation": "2026-08-17 08:58:10.272835",
+ "content": "[{\"id\":\"0eEPkxeRf9\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\">SAP Integration</span>\",\"col\":12}},{\"id\":\"10tE37o8kY\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"UNzOXoj4D1\",\"type\":\"card\",\"data\":{\"card_name\":\"Configuraci\u00f3n\",\"col\":3}},{\"id\":\"aQLhGKJQ05\",\"type\":\"card\",\"data\":{\"card_name\":\"Sincronizacion de datos\",\"col\":3}},{\"id\":\"TnKYAo1z4m\",\"type\":\"card\",\"data\":{\"card_name\":\"Sincronizar datos maestros\",\"col\":3}},{\"id\":\"2NCOt5U5JB\",\"type\":\"card\",\"data\":{\"card_name\":\"Sincronizar Datos transaccionales\",\"col\":3}},{\"id\":\"_kdfA6VaV3\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>                          Mapeo de datos para el funcionamiento del consumo de la API</b></span>\",\"col\":12}},{\"id\":\"ZJC_5u2EfM\",\"type\":\"card\",\"data\":{\"card_name\":\"Mapeo de datos iniciales\",\"col\":4}},{\"id\":\"Bn0A-g2C5s\",\"type\":\"card\",\"data\":{\"card_name\":\"Mapeo de datos maestros\",\"col\":4}},{\"id\":\"eKVZqezt5a\",\"type\":\"card\",\"data\":{\"card_name\":\"Mapeo datos transaccionales\",\"col\":4}},{\"id\":\"l1dnW91ReA\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Historial de datos sincronizados desde SAP</b></span>\",\"col\":12}},{\"id\":\"Dz9dHk1pad\",\"type\":\"card\",\"data\":{\"card_name\":\"Datos maestros sincronizados\",\"col\":4}},{\"id\":\"4PgGpl7scu\",\"type\":\"card\",\"data\":{\"card_name\":\"Logs transaccionales\",\"col\":4}}]",
+ "creation": "2026-12-07 17:39:15.183993",
  "custom_blocks": [],
  "docstatus": 0,
  "doctype": "Workspace",
@@ -16,8 +16,195 @@
   {
    "hidden": 0,
    "is_query_report": 0,
+   "label": "Datos maestros sincronizados",
+   "link_count": 3,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "SAP Sync Tracker Items",
+   "link_count": 0,
+   "link_to": "SAP Sync Tracker Items",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "SAP Sync Tracker Customer",
+   "link_count": 0,
+   "link_to": "SAP Sync Tracker Customer",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "SAP Sync Tracker Supplier",
+   "link_count": 0,
+   "link_to": "SAP Sync Tracker Supplier",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion de datos",
+   "link_count": 8,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Almacenes SAP",
+   "link_count": 0,
+   "link_to": "Sincronizacion Almacenes SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Articulos Grupo SAP",
+   "link_count": 0,
+   "link_to": "Sincronizacion Articulos Grupo SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion UOM",
+   "link_count": 0,
+   "link_to": "Sincronizacion UOM",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Clientes Grupos SAP",
+   "link_count": 0,
+   "link_to": "Sincronizacion Clientes Grupos SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Lista Precios SAP",
+   "link_count": 0,
+   "link_to": "Sincronizacion Lista Precios SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Vendedores SAP",
+   "link_count": 0,
+   "link_to": "Sincronizacion person sales SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Numero de Catalogo",
+   "link_count": 0,
+   "link_to": "Sincronizacion Numero de Catalogo",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizacion Precios Especiales SN SAP",
+   "link_count": 0,
+   "link_to": "Sincronizacion Precios Especiales SN SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Configuraci\u00f3n",
+   "link_count": 5,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "SAP Credentials",
+   "link_count": 0,
+   "link_to": "SAP Credentials",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Usuarios autorizados",
+   "link_count": 0,
+   "link_to": "Usuarios autorizados",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Horarios de carga de datos",
+   "link_count": 0,
+   "link_to": "Delta Load Transaccionales",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Clientes validad SAP",
+   "link_count": 0,
+   "link_to": "Clientes validad SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Perfiles de facturacion",
+   "link_count": 0,
+   "link_to": "Perfiles de facturacion",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
    "label": "Sincronizar datos maestros",
-   "link_count": 4,
+   "link_count": 5,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -65,38 +252,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Datos maestros sincronizados",
-   "link_count": 3,
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Card Break"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "SAP Sync Tracker Items",
+   "label": "Sincronizacion BOM SAP",
    "link_count": 0,
-   "link_to": "SAP Sync Tracker Items",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "SAP Sync Tracker Customer",
-   "link_count": 0,
-   "link_to": "SAP Sync Tracker Customer",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "SAP Sync Tracker Supplier",
-   "link_count": 0,
-   "link_to": "SAP Sync Tracker Supplier",
+   "link_to": "Sincronizacion BOM SAP",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -105,7 +263,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Mapeo de datos maestros",
-   "link_count": 2,
+   "link_count": 3,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -133,38 +291,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Logs transaccionales",
-   "link_count": 3,
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Card Break"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "SAP Logs Transactional Invoices",
+   "label": "Mapeo lista de materiales SAP",
    "link_count": 0,
-   "link_to": "SAP Logs Transactional Invoices",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "SAP Logs Transactional Sales Order",
-   "link_count": 0,
-   "link_to": "SAP Logs Transactional Sales Order",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "ERPNEXT Logs Transactional Sales Order",
-   "link_count": 0,
-   "link_to": "ERPNEXT Logs Transactional Sales Order",
+   "link_to": "Mapeo lista de materiales SAP",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -173,7 +302,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Mapeo de datos iniciales",
-   "link_count": 11,
+   "link_count": 13,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -291,18 +420,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Sincronizacion de datos",
-   "link_count": 8,
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Card Break"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Sincronizacion Almacenes SAP",
+   "label": "Mapeo lista de materiales SAP",
    "link_count": 0,
-   "link_to": "Sincronizacion Almacenes SAP",
+   "link_to": "Mapeo lista de materiales SAP",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -310,9 +430,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Sincronizacion Articulos Grupo SAP",
+   "label": "Mapeo lotes produccion WMS LISA",
    "link_count": 0,
-   "link_to": "Sincronizacion Articulos Grupo SAP",
+   "link_to": "Mapeo lotes produccion WMS LISA",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -320,9 +440,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Sincronizacion UOM",
+   "label": "Sincronizacion orden de fabricacion SAP",
    "link_count": 0,
-   "link_to": "Sincronizacion UOM",
+   "link_to": "Sincronizacion orden de fabricacion SAP",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -330,49 +450,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Sincronizacion Clientes Grupos SAP",
+   "label": "Sincronizacion recibo de produccion SAP",
    "link_count": 0,
-   "link_to": "Sincronizacion Clientes Grupos SAP",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Sincronizacion Lista Precios SAP",
-   "link_count": 0,
-   "link_to": "Sincronizacion Lista Precios SAP",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Sincronizacion Vendedores SAP",
-   "link_count": 0,
-   "link_to": "Sincronizacion person sales SAP",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Sincronizacion Numero de Catalogo",
-   "link_count": 0,
-   "link_to": "Sincronizacion Numero de Catalogo",
-   "link_type": "DocType",
-   "onboard": 0,
-   "type": "Link"
-  },
-  {
-   "hidden": 0,
-   "is_query_report": 0,
-   "label": "Sincronizacion Precios Especiales SN SAP",
-   "link_count": 0,
-   "link_to": "Sincronizacion Precios Especiales SN SAP",
+   "link_to": "Sincronizacion recibo de produccion SAP",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -381,7 +461,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Mapeo datos transaccionales",
-   "link_count": 3,
+   "link_count": 7,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -419,7 +499,116 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Configuraci\u00f3n",
+   "label": "Mapeo orden de fabricaci\u00f3n",
+   "link_count": 0,
+   "link_to": "Mapeo orden de fabricacion",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Mapeo recibo de produccion SAP",
+   "link_count": 0,
+   "link_to": "Mapeo recibo de produccion SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Mapeo emision de produccion SAP",
+   "link_count": 0,
+   "link_to": "Mapeo emision de produccion SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Mapeo transferencia de stock SAP",
+   "link_count": 0,
+   "link_to": "Mapeo transferencia de stock SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Sincronizar Datos transaccionales",
+   "link_count": 6,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Emisi\u00f3n de producci\u00f3n",
+   "link_count": 0,
+   "link_to": "Sincronizacion emision de produccion SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Recibo de producci\u00f3n",
+   "link_count": 0,
+   "link_to": "Sincronizacion recibo de produccion SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Orden de fabricaci\u00f3n",
+   "link_count": 0,
+   "link_to": "Sincronizacion orden de fabricacion SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Orden de venta",
+   "link_count": 0,
+   "link_to": "Sincronizacion Orden de Venta SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Nota de entrega",
+   "link_count": 0,
+   "link_to": "Sincronizacion Nota de Entrega SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Facturas",
+   "link_count": 0,
+   "link_to": "Sincronizacion Facturas SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Logs transaccionales",
    "link_count": 5,
    "link_type": "DocType",
    "onboard": 0,
@@ -428,9 +617,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "SAP Credentials",
+   "label": "SAP Logs Transactional Invoices",
    "link_count": 0,
-   "link_to": "SAP Credentials",
+   "link_to": "SAP Logs Transactional Invoices",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -438,9 +627,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Usuarios autorizados",
+   "label": "SAP Logs Transactional Sales Order",
    "link_count": 0,
-   "link_to": "Usuarios autorizados",
+   "link_to": "SAP Logs Transactional Sales Order",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -448,9 +637,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Horarios de carga de datos",
+   "label": "ERPNEXT Logs Transactional Sales Order",
    "link_count": 0,
-   "link_to": "Delta Load Transaccionales",
+   "link_to": "ERPNEXT Logs Transactional Sales Order",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -458,9 +647,9 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Clientes validad SAP",
+   "label": "Log transacciones WMS",
    "link_count": 0,
-   "link_to": "Clientes validad SAP",
+   "link_to": "SAP Transaction Log Sync",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
@@ -468,15 +657,15 @@
   {
    "hidden": 0,
    "is_query_report": 0,
-   "label": "Perfiles de facturacion",
+   "label": "SAP Logs transaccional emision produccion",
    "link_count": 0,
-   "link_to": "Perfiles de facturacion",
+   "link_to": "SAP Logs transaccional emision produccion",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
   }
  ],
- "modified": "2026-08-17 13:48:35.913672",
+ "modified": "2026-12-10 10:20:34.897745",
  "modified_by": "Administrator",
  "module": "Sap Integration",
  "name": "SAP Integration",

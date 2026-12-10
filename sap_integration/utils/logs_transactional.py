@@ -21,7 +21,6 @@ def logs_transactional(doctype, docnum, status, request, response, doctype_mapeo
         log_doc.doctype_target = doctype_target
         log_doc.save(ignore_permissions=True)
     else:
-        # CREACIÓN CORREGIDA: frappe.new_doc en lugar de get_new_doc
         log_doc = frappe.new_doc(doctype)
         log_doc.name = log_name
         log_doc.docnum = docnum
