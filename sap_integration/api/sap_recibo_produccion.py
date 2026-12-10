@@ -17,7 +17,7 @@ def sincronizar_recibo_produccion(docname=None):
         "create_date": "CreationDate",
         "create_time": "DocTime",
         "update_date": "UpdateDate",
-        "update_time": "U_UpdateTime",
+        "update_time": "UpdateTime",
     }
 
     config = frappe.get_doc(doctype_mapeo, docname)
