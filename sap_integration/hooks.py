@@ -43,7 +43,8 @@ scheduler_events = {
         ],
         #Job que se actualiza a cada 10 minutos para buscar los lotes transferidos de LISA WMS a Productión, con esto consume los materiales.
         "*/10 * * * *": [
-            "sap_integration.api.sap_transferencia_lotes_produccion_wms.sincronizar_transferencia_lotes_produccion_wms"
+            "sap_integration.api.sap_transferencia_lotes_produccion_wms.sincronizar_transferencia_lotes_produccion_wms",
+            "sap_integration.api.sap_transferencia_stock_erpnext.sincronizar_transferencia_stock"
         ],
         #Job que se actualiza a cada 11 minutos para buscar los recibos de producción en SAP y crear el Stock Entry en ERPNext Adicional crea ajustes de inventario creados en SAP y los sincroniza en ERPNext
         "*/11 * * * *": [
