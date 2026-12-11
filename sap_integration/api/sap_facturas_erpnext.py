@@ -150,9 +150,10 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
 
             factura = frappe.db.get_value(
                 doctype,
-                {"custom_docnum": DocNum, "company": company},
+                {"custom_docnum": DocNum, "company": company, "docstatus": ["!=", 2]},
                 "name",
             )
+
             if factura:
                 print(f"La factura ya existe DocEntry: {DocEntry} -- DocNum: {DocNum}")
                 processed += 1
