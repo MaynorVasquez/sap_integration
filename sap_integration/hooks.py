@@ -106,6 +106,7 @@ fixtures = [
                 "Item-custom_fecha_vencimiento_registro",
                 "Warehouse-custom_warehousecode",
                 "Item Group-custom_number",
+                "Item Group-custom_company",
                 "UOM Category-custom_absentry",
                 "UOM Category-custom_company",
                 "UOM-custom_absentry",

@@ -3,6 +3,7 @@ from frappe import _
 import json
 import traceback  # Importación añadida
 from datetime import datetime
+from frappe.utils import get_datetime, getdate, today, nowdate, add_days,flt
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 from sap_integration.api.sap_lista_precio import sincronizar_lista_precio
 # from sap_integration.api.last_update import sync_tracker, sync_tracker_update
@@ -48,6 +49,67 @@ def sincronizar_lista_articulos(docname=None):
 
     return resultados
 
+def _parse_sap_datetime(valor):
+    if not valor:
+        return None
+    try:
+        dt = get_datetime(valor)
+    except Exception:
+        return None
+    if dt is not None and dt.tzinfo is not None:
+        dt = dt.replace(tzinfo=None)
+    return dt
+
+
+def _coerce_sap_value(valor, erp_field, doctype="Item"):
+    """
+    Convierte valores de SAP B1 Service Layer al tipo real del campo ERPNext,
+    usando la metadata del doctype destino.
+    - "tYES" → 1, "tNO" → 0 (Check)
+    - Fechas ISO → date/datetime según el fieldtype
+    - Números como string → float/int según el fieldtype
+    - Strings en blanco → None
+    """
+    if valor is None:
+        return None
+
+    if isinstance(valor, str):
+        if valor.strip() == "":
+            return None
+        if valor == "tYES":
+            return 1
+        if valor == "tNO":
+            return 0
+
+    try:
+        field_meta = frappe.get_meta(doctype).get_field(erp_field)
+    except Exception:
+        field_meta = None
+    fieldtype = field_meta.fieldtype if field_meta else None
+
+    # Fechas
+    if fieldtype == "Date":
+        dt = _parse_sap_datetime(valor)
+        return dt.date() if dt else None
+
+    if fieldtype == "Datetime":
+        return _parse_sap_datetime(valor)
+
+    # Numéricos
+    if fieldtype in ("Float", "Currency", "Percent"):
+        try:
+            return flt(valor)
+        except Exception:
+            return valor
+
+    if fieldtype in ("Int", "Check"):
+        try:
+            return int(float(valor))
+        except Exception:
+            return valor
+
+    return valor
+
 def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
     sap_key_field = mapeo_lista["key_field"]  
     erp_key_field = mapeo_lista["erp_key_field"]
@@ -58,12 +120,23 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
             doctype_syncrecord = "SAP Sync Record Items"
             
             # Obtener campos de fecha y hora de actualización o creación
-            update_date = lista_mapeo.get("UpdateDate").split("T")[0]
-            update_time = lista_mapeo.get("UpdateTime")
-            # # Si no hay fecha/hora de actualización, usar fecha/hora de creación
+            update_date = (lista_mapeo.get("UpdateDate") or "").split("T")[0]
+            update_time = lista_mapeo.get("UpdateTime") or ""
+
             if not update_date or not update_time:
-                update_date = lista_mapeo.get("CreateDate").split("T")[0]
-                update_time = lista_mapeo.get("CreateTime")
+                update_date = (lista_mapeo.get("CreateDate") or "").split("T")[0]
+                update_time = lista_mapeo.get("CreateTime") or ""
+
+            update_datetime = None
+            update_str = f"{update_date} {update_time}".strip()
+            if update_str:
+                try:
+                    update_datetime = datetime.strptime(update_str, "%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    frappe.log_error(
+                        message=traceback.format_exc(),
+                        title=f"Sync Item {sap_id}: fecha inválida '{update_str}'",
+                    )
             
             # # Convertir a datetime
             update_str = f"{update_date} {update_time}"
@@ -84,16 +157,12 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
             """.format(erp_key_field=erp_key_field), (sap_id, company), as_dict=True)
             
             codigo_grupo_articulo = lista_mapeo.get("ItemsGroupCode")
-            grupo_articulo = frappe.db.sql("""
-                SELECT ig.item_group_name
-                FROM `tabItem Group` ig
-                INNER JOIN `tabItem Default` igd
-                    ON ig.name = igd.parent
-                WHERE ig.custom_number = %s
-                AND igd.company = %s
-                LIMIT 1
-            """, (codigo_grupo_articulo, company), as_list=True)
-            grupo_articulo = grupo_articulo[0][0] if grupo_articulo else None
+
+            grupo_articulo = frappe.db.get_value(
+                "Item Group",
+                filters={"custom_number": codigo_grupo_articulo, "custom_company": company},
+                fieldname="name"
+            )
             
             InventoryUoMEntry = lista_mapeo.get("InventoryUoMEntry")
             InventoryUoMEntry_uom = frappe.get_value(
@@ -127,36 +196,61 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
             for erp_field, sap_field in campos.items():
                 valor = lista_mapeo.get(sap_field)
 
-                if erp_field == "disabled":
-                    if valor == "tYES":
-                        valor = 0
-                    elif valor == "tNO":
-                        valor = 1
-                elif erp_field == "has_batch_no":
-                    if valor == "tYES":
-                        valor = 1
-                    else:
-                        valor = 0
-                elif erp_field == "item_group":
-                    valor = grupo_articulo
-
-                elif erp_field == "stock_uom":
-                    valor = InventoryUoMEntry_uom
-                elif erp_field == "weight_uom":
-                    valor = InventoryUoMEntry_uom
-                elif erp_field == "purchase_uom":
-                    valor = DefaultPurchasingUoMEntry_uom
-                elif erp_field == "sales_uom":
-                    valor = DefaultSalesUoMEntry_uom
-
-                elif erp_field == "item_code":
-                    valor = f"{company_abbr} - {valor}"
-
-                elif erp_field == "name":
-                    nuevo_nombre = f"{company_abbr} - {valor}"
+                # ---------- Casos especiales: SIEMPRE aplican, con o sin valor ----------
+                if erp_field == "name":
+                    if valor:
+                        nuevo_nombre = f"{company_abbr} - {valor}"
                     continue
 
-                dato_lista[erp_field] = valor
+                if erp_field == "item_code":
+                    if valor:
+                        dato_lista["item_code"] = f"{company_abbr} - {valor}"
+                    continue
+
+                if erp_field == "disabled":
+                    # tYES en SAP = válido/activo → disabled = 0
+                    # tNO  en SAP = inválido/inactivo → disabled = 1
+                    if valor == "tYES":
+                        dato_lista["disabled"] = 0
+                    elif valor == "tNO":
+                        dato_lista["disabled"] = 1
+                    continue
+
+                if erp_field == "has_batch_no":
+                    if valor == "tYES":
+                        dato_lista["has_batch_no"] = 1
+                    elif valor == "tNO":
+                        dato_lista["has_batch_no"] = 0
+                    continue
+
+                if erp_field == "item_group":
+                    if grupo_articulo:
+                        dato_lista["item_group"] = grupo_articulo
+                    continue
+
+                if erp_field == "stock_uom":
+                    if InventoryUoMEntry_uom:
+                        dato_lista["stock_uom"] = InventoryUoMEntry_uom
+                    continue
+
+                if erp_field == "weight_uom":
+                    if InventoryUoMEntry_uom:
+                        dato_lista["weight_uom"] = InventoryUoMEntry_uom
+                    continue
+
+                if erp_field == "purchase_uom":
+                    if DefaultPurchasingUoMEntry_uom:
+                        dato_lista["purchase_uom"] = DefaultPurchasingUoMEntry_uom
+                    continue
+
+                if erp_field == "sales_uom":
+                    if DefaultSalesUoMEntry_uom:
+                        dato_lista["sales_uom"] = DefaultSalesUoMEntry_uom
+                    continue
+
+                # ---------- Campos normales ----------
+                if valor is not None:
+                    dato_lista[erp_field] = _coerce_sap_value(valor, erp_field, doctype="Item")
             warehouse = frappe.get_value(
                 "Warehouse",
                 {"company": company, "is_group": 0},
@@ -164,22 +258,6 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
             )
             print(f"El Valor encontrado es: {dato_existente}")
             if dato_existente:
-                # itemcode_erpnext = dato_existente[0]["name"]            
-                # data_synctracker = sync_tracker(doctype_synctracker,doctype_syncrecord,itemcode_erpnext, company)
-                # success = data_synctracker.get("success", False)
-                # if not success:
-                #     print(f"no existe en la tabla, se actualiza los valores")
-                # else:
-                #     data = data_synctracker.get("data") or {}
-                #     code = data.get("code")
-                #     last_sync = data.get("last_sync")
-
-                #     if last_sync:
-                #         last_sync = datetime.strptime(last_sync, "%Y-%m-%d %H:%M:%S")
-
-                #         if update_datetime <= last_sync:
-                #             print(f"Code: {code} ---- last_sync: {last_sync} Sin Cambios")
-                #             continue                       
 
                 doc = frappe.get_doc(doctype, dato_existente[0].name)
                 for campo, valor in dato_lista.items():

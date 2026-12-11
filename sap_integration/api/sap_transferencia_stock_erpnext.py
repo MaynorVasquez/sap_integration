@@ -89,37 +89,32 @@ def _parse_sap_datetime(valor):
 
 def _asignar_bundles(doc, items_stock_entry, company, sap_id):
     """
-    Crea un Serial and Batch Bundle consolidado para cada fila con lotes
-    y lo asigna al item_row. Debe llamarse DESPUÉS de doc.insert() y ANTES
-    de doc.submit().
+    Sólo crea y asigna Serial and Batch Bundles. La reposición ya se hizo
+    antes del insert en _reponer_lotes_faltantes.
     """
-    # 1. Mapa (item, s_warehouse) -> lista de lotes SAP
     batch_lookup = {}
     for row in items_stock_entry:
         if not row.get("_has_batch"):
             continue
-        # Usamos siempre la bodega de origen para el bundle "Outward"
         key = (row["item_code"], row.get("s_warehouse"))
-        batch_lookup[key] = row["_batch_data"]
+        batch_lookup[key] = row
 
     for item_row in doc.items:
-        item_has_batch = frappe.db.get_value("Item", item_row.item_code, "has_batch_no")
-        if not item_has_batch:
+        if not frappe.db.get_value("Item", item_row.item_code, "has_batch_no"):
             continue
 
-        batch_data = batch_lookup.get((item_row.item_code, item_row.s_warehouse))
-        if not batch_data:
+        source_row = batch_lookup.get((item_row.item_code, item_row.s_warehouse))
+        if not source_row:
             raise ValueError(
                 f"Ítem {item_row.item_code} requiere lote pero no llegó "
                 f"BatchNumbers de SAP (recibo {sap_id})."
             )
 
-        # 2. Resolver los nombres de lote de ERPNext y verificar stock
         entries = []
-        for lote in batch_data:
+        for lote in source_row["_batch_data"]:
             sap_batch_number = lote.get("BatchNumber")
             qty_lote = flt(lote.get("Quantity") or 0)
-            if not sap_batch_number:
+            if not sap_batch_number or qty_lote <= 0:
                 continue
 
             batch_name = obtener_o_crear_batch(
@@ -128,42 +123,156 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
             if not batch_name:
                 raise ValueError(f"No se pudo resolver el lote '{sap_batch_number}'")
 
-            # Verificación de stock (shortfall) en la bodega de ORIGEN
-            qty_disponible = _obtener_stock_lote(
-                item_row.item_code, item_row.s_warehouse, batch_name
-            )
-            shortfall = calculate_stock_shortfall(qty_lote, qty_disponible)
-            if shortfall > 0:
-                # ... (lógica para crear Material Receipt, igual que antes) ...
-                pass # Pega aquí tu bloque de _crear_stock_entry_entrada
-
             entries.append({
                 "batch_no": batch_name,
                 "qty": qty_lote,
-                "warehouse": item_row.s_warehouse, # 👈 Bodega de origen
+                "warehouse": item_row.s_warehouse,
             })
 
         if not entries:
             continue
 
-        # 3. Crear el Serial and Batch Bundle CONSOLIDADO
         bundle = frappe.get_doc({
             "doctype": "Serial and Batch Bundle",
             "voucher_type": "Stock Entry",
-            "voucher_no": doc.name, # 👈 El nombre del Stock Entry ya insertado
-            "voucher_detail_no": item_row.name, # 👈 El nombre de la fila del SE
+            "voucher_no": doc.name,
+            "voucher_detail_no": item_row.name,
             "item_code": item_row.item_code,
-            "warehouse": item_row.s_warehouse, # 👈 Bodega de origen
+            "warehouse": item_row.s_warehouse,
             "company": company,
-            "type_of_transaction": "Outward", # 👈 Salida desde el origen
+            "type_of_transaction": "Outward",
             "has_batch_no": 1,
             "entries": entries,
         })
         bundle.insert(ignore_permissions=True)
 
-        # 4. Asignar el bundle a la fila y guardar el cambio
         item_row.serial_and_batch_bundle = bundle.name
-        item_row.db_update() # O doc.save() después
+        item_row.db_update()
+
+def _calcular_valuation_rate_sap(item_row, company):
+    """
+    Devuelve el costo unitario a usar en Material Receipt de reposición.
+
+    SAP entrega 'Price' por UoM de la línea. Como el Stock Entry usa UoM base
+    (conversion_factor=1), normalizamos: Price / Factor. Con Factor=1 (caso
+    típico en StockTransfers con UseBaseUnits=tYES) queda Price tal cual.
+    """
+    sap_cost = item_row.get("_sap_cost")
+    if sap_cost and flt(sap_cost) > 0:
+        factor = flt(item_row.get("_sap_cost_factor") or 1) or 1
+        return flt(sap_cost) / factor
+
+    # Fallback: valoración vigente en ERPNext
+    return _obtener_costo_item(
+        item_row.get("item_code"),
+        item_row.get("s_warehouse"),
+    ) or 1
+
+def _obtener_stock_item(item_code, warehouse):
+    """Stock físico total del ítem en una bodega."""
+    return flt(frappe.db.get_value(
+        "Bin",
+        {"item_code": item_code, "warehouse": warehouse},
+        "actual_qty",
+    ) or 0)
+
+
+def _reponer_stock_faltante(items_stock_entry, company, sap_id):
+    """
+    Ítems SIN lote: repone stock o valoración antes del insert.
+    Debe llamarse ANTES de doc.insert().
+    """
+    for row in items_stock_entry:
+        if row.get("_has_batch"):
+            continue
+
+        item_code = row.get("item_code")
+        warehouse = row.get("s_warehouse")
+        qty       = flt(row.get("qty") or 0)
+
+        if not item_code or not warehouse or qty <= 0:
+            continue
+
+        disponible = _obtener_stock_item(item_code, warehouse)
+        valuacion  = _obtener_valuation_rate(item_code, warehouse)
+
+        qty_a_reponer = 0.0
+        if disponible < qty:
+            qty_a_reponer = qty - disponible
+        elif valuacion <= 0:
+            # Hay stock, pero sin valoración: traemos la cantidad requerida
+            # a costo SAP para que la valoración deje de ser cero.
+            qty_a_reponer = qty
+
+        if qty_a_reponer <= 0:
+            continue
+
+        valuation_rate = _calcular_valuation_rate_sap(row, company)
+        print(
+            f"🔁 Reposición {item_code} en {warehouse}: "
+            f"{qty_a_reponer} @ {valuation_rate} "
+            f"(disp {disponible}, val {valuacion}, req {qty})"
+        )
+        _crear_stock_entry_entrada(
+            item_code=item_code,
+            qty=qty_a_reponer,
+            batch_no=None,
+            warehouse=warehouse,
+            valuation_rate=valuation_rate,
+        )
+def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
+    """
+    Ítems CON lote: repone stock o valoración de cada lote antes del insert.
+    Debe llamarse ANTES de doc.insert(). Los bundles se crean después en
+    _asignar_bundles.
+    """
+    for row in items_stock_entry:
+        if not row.get("_has_batch"):
+            continue
+
+        item_code   = row["item_code"]
+        warehouse   = row.get("s_warehouse")
+        batch_data  = row.get("_batch_data") or []
+
+        for lote in batch_data:
+            sap_batch_number = lote.get("BatchNumber")
+            qty_lote = flt(lote.get("Quantity") or 0)
+            if not sap_batch_number or qty_lote <= 0:
+                continue
+
+            batch_name = obtener_o_crear_batch(
+                item_code, lote.get("ExpiryDate"), sap_batch_number,
+            )
+            if not batch_name:
+                raise ValueError(
+                    f"No se pudo resolver lote '{sap_batch_number}' (recibo {sap_id})."
+                )
+
+            disponible = _obtener_stock_lote(item_code, warehouse, batch_name)
+            valuacion  = _obtener_valuation_rate(item_code, warehouse, batch_name)
+
+            qty_a_reponer = 0.0
+            if disponible < qty_lote:
+                qty_a_reponer = qty_lote - disponible
+            elif valuacion <= 0:
+                qty_a_reponer = qty_lote
+
+            if qty_a_reponer <= 0:
+                continue
+
+            valuation_rate = _calcular_valuation_rate_sap(row, company)
+            print(
+                f"🔁 Reposición lote {batch_name} ({item_code}) en {warehouse}: "
+                f"{qty_a_reponer} @ {valuation_rate} "
+                f"(disp {disponible}, val {valuacion}, req {qty_lote})"
+            )
+            _crear_stock_entry_entrada(
+                item_code=item_code,
+                qty=qty_a_reponer,
+                batch_no=batch_name,
+                warehouse=warehouse,
+                valuation_rate=valuation_rate,
+            )
 
 def _crear_stock_entry_entrada(item_code, qty, batch_no, warehouse, valuation_rate=1):
 
@@ -372,6 +481,37 @@ def _obtener_costo_item(item_code, warehouse=None):
 
     return 0.0
 
+
+def _obtener_valuation_rate(item_code, warehouse, batch_no=None):
+    """
+    Valoración vigente del ítem (o del lote) en una bodega.
+    Devuelve 0.0 si no hay valoración.
+    """
+    if batch_no:
+        rows = frappe.db.sql(
+            """
+            SELECT valuation_rate
+            FROM `tabStock Ledger Entry`
+            WHERE item_code = %s
+              AND warehouse = %s
+              AND batch_no = %s
+              AND is_cancelled = 0
+              AND qty_after_transaction > 0
+            ORDER BY posting_date DESC, posting_time DESC, creation DESC
+            LIMIT 1
+            """,
+            (item_code, warehouse, batch_no),
+            as_list=True,
+        )
+        return flt(rows[0][0]) if rows and rows[0][0] else 0.0
+
+    val = frappe.db.get_value(
+        "Bin",
+        {"item_code": item_code, "warehouse": warehouse},
+        "valuation_rate",
+    )
+    return flt(val or 0)
+
 # ---------------------------------------------------------------------------
 # Proceso principal
 # ---------------------------------------------------------------------------
@@ -387,8 +527,10 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
 
     for lista_mapeo in registros_sap:
         sap_id = None
+        sap_docnum = None
         try:
             sap_id = lista_mapeo.get(sap_key_field)
+            sap_docnum = lista_mapeo.get("DocNum")
             if not sap_id:
                 _safe_log(
                     message=json.dumps(lista_mapeo, indent=2, default=str),
@@ -510,20 +652,23 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 omitidos += 1
                 continue
 
-# ---------- 7. Insertar Stock Entry ----------
+            # ---------- 7. Reposición ANTES del insert ----------
+            _reponer_stock_faltante(items_stock_entry, company, sap_id)     # sin lote
+            _reponer_lotes_faltantes(items_stock_entry, company, sap_id)    # con lote
+
+            # ---------- 8. Insertar Stock Entry ----------
             doc = frappe.get_doc(dato_lista)
             doc.flags.ignore_permissions = True
             doc.insert()
 
-            # ---------- 8. Asignar bundles de lote ----------
+            # ---------- 9. Asignar bundles (después del insert, antes del submit) ----------
             _asignar_bundles(doc, items_stock_entry, company, sap_id)
- # ---------- 9. Enviar ----------
+
+            # ---------- 10. Enviar ----------
             doc.reload()
             doc.flags.ignore_permissions = True
-            
             doc.submit()
             frappe.db.commit()
-            print(f"Transferencia de Stock {doc.name} creado y enviado para recibo {sap_id}")
             procesados += 1
 
         except Exception:
@@ -533,7 +678,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 pass
             _safe_log(
                 message=f"Error procesando transferencia de stock {sap_id}:\n\n{traceback.format_exc()}",
-                title=f"Sync SE {sap_id}",
+                title=f"Sync SE DocEntry: {sap_id} --- DocNum: {sap_docnum}",
                 sap_id=sap_id,
             )
             errores += 1
