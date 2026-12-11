@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from datetime import date
+from datetime import date, timedelta 
 from sap_integration.api.sap_auth import login_sap
 from sap_integration.api.blueprint import mapping_blueprint1
 from sap_integration.utils.url_endpoint_post import url_endpoint_post
@@ -123,6 +123,13 @@ def construir_payload_sap(doc, mapeo):
         elif campo_erp == "currency":
             moneda_erp = doc.get("currency")
             valor = "QTZ" if moneda_erp == "GTQ" else moneda_erp
+
+        elif campo_erp in ["DocTime", "custom_hora_sap"]:
+            valor = doc.get(campo_erp)
+            if isinstance(valor, timedelta):
+                valor = str(valor).split(".")[0]   # '16:14:05'
+            elif valor is not None:
+                valor = str(valor).split(".")[0]
 
         elif campo_erp in ["creation", "DocDueDate", "posting_date", "due_date"]:
             fecha = doc.get(campo_erp)
