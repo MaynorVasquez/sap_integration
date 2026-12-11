@@ -3,17 +3,29 @@ from frappe.utils import get_datetime
 import frappe
 from frappe import _
 
-def construir_filtro_tiempo(ultima_sync, campos_delta):
+def construir_filtro_tiempo(ultima_sync, campos_delta, incluir_hora=True):
+    """
+    Construye un $filter OData para delta sync.
 
+    Args:
+        ultima_sync: datetime o string de última sincronización.
+        campos_delta (dict): claves opcionales
+            - create_date, create_time
+            - update_date, update_time
+        incluir_hora (bool): si True, incluye comparación por hora en cada bloque
+            (modo clásico). Si False, genera solo filtro por fecha usando `ge`
+            (necesario para endpoints como InventoryGenEntries donde filtrar por
+            DocTime/UpdateTime produce error 299).
+
+    Returns:
+        str | None: expresión $filter lista para usar, o None si no hay datos.
+    """
     if not ultima_sync or not campos_delta:
         return None
 
     dt = get_datetime(ultima_sync)
     sap_date = dt.strftime("%Y-%m-%d")
-    
-    # NOTA: Según tu ejemplo asumo que SAP Service Layer espera la hora así: '13:14:00'
-    # Si requiere un entero como 1314, cambiarías a: dt.strftime("%H%M") sin comillas simples en el string final.
-    sap_time = dt.strftime("%H:%M:%S") 
+    sap_time = dt.strftime("%H:%M:%S")   # formato esperado por SAP: 'HH:MM:SS'
 
     c_date = campos_delta.get("create_date")
     c_time = campos_delta.get("create_time")
@@ -22,20 +34,34 @@ def construir_filtro_tiempo(ultima_sync, campos_delta):
 
     filtros_partes = []
 
-    # Bloque de Creación
-    if c_date and c_time:
-        f_create = f"(({c_date} gt '{sap_date}') or ({c_date} eq '{sap_date}' and {c_time} ge '{sap_time}'))"
-        filtros_partes.append(f_create)
+    # ---- Bloque Creación ----
+    if c_date:
+        if incluir_hora and c_time:
+            # Modo con hora (funciona en endpoints sin el bug)
+            filtros_partes.append(
+                f"(({c_date} gt '{sap_date}') or "
+                f"({c_date} eq '{sap_date}' and {c_time} ge '{sap_time}'))"
+            )
+        else:
+            # Modo solo fecha (seguro para InventoryGenEntries)
+            # ge: incluye todo el día para no perder documentos previos a la hora de sync;
+            # el refinamiento por hora se hace en el cliente.
+            filtros_partes.append(f"({c_date} ge '{sap_date}')")
 
-    # Bloque de Actualización
-    if u_date and u_time:
-        f_update = f"(({u_date} gt '{sap_date}') or ({u_date} eq '{sap_date}' and {u_time} ge '{sap_time}'))"
-        filtros_partes.append(f_update)
+    # ---- Bloque Actualización ----
+    if u_date:
+        if incluir_hora and u_time:
+            filtros_partes.append(
+                f"(({u_date} gt '{sap_date}') or "
+                f"({u_date} eq '{sap_date}' and {u_time} ge '{sap_time}'))"
+            )
+        else:
+            filtros_partes.append(f"({u_date} ge '{sap_date}')")
 
     if filtros_partes:
-        # Unimos Creación y Actualización con un OR
+        # Unimos Creación y Actualización con OR
         return f"({' or '.join(filtros_partes)})"
-    
+
     return None
 
 

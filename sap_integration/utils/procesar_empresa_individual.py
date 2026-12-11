@@ -21,7 +21,8 @@ def procesar_empresa_individual(config,
                                 key_erpnext,
                                 usa_paginacion=True,
                                 almacen=None,
-                                campos_delta=None):
+                                campos_delta=None,
+                                incluir_hora=True):
     debug_messages = []
     total_procesados = 0
     session = None
@@ -79,7 +80,7 @@ def procesar_empresa_individual(config,
 
         url_final = None
 
-        filtro_tiempo = construir_filtro_tiempo(ultima_sync, campos_delta)
+        filtro_tiempo = construir_filtro_tiempo(ultima_sync, campos_delta, incluir_hora)
         print(f"Filtro de tiempo: {filtro_tiempo}")
 
         while True:
@@ -148,7 +149,7 @@ def procesar_empresa_individual(config,
                 processing_complete = bool(resultados.get("complete", processing_failures == 0))
             else:
                 # Contrato heredado: conservarlo hasta migrar cada procesador.
-                total_procesados = len(resultados)
+                total_procesados = 0 #len(resultados)
 
             if fila_id and processing_complete:
                 frappe.db.set_value("Campos Delta Load", fila_id, "date_time", hora_exacta)
