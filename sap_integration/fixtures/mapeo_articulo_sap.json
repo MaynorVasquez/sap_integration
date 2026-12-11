@@ -2,13 +2,6 @@
  {
   "company_detalle": [
    {
-    "company": "Sanola Foods, LLC",
-    "endpoint": "Items",
-    "parent": "Mapeo Articulo SAP",
-    "parentfield": "company_detalle",
-    "parenttype": "Mapeo Articulo SAP"
-   },
-   {
     "company": "Productos Alimenticios YAESTA, S.A.",
     "endpoint": "Items",
     "parent": "Mapeo Articulo SAP",
@@ -220,7 +213,7 @@
     "valor": null
    }
   ],
-  "modified": "2026-12-09 09:05:36.496593",
+  "modified": "2026-12-10 23:51:22.059775",
   "name": "Mapeo Articulo SAP"
  }
 ]

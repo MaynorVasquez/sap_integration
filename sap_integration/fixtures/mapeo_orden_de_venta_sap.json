@@ -339,21 +339,11 @@
     "parenttype": "Mapeo Orden De Venta SAP",
     "tipo": "map",
     "valor": null
-   },
-   {
-    "campo_erpnext": null,
-    "campo_sap": "DocNum",
-    "nivel": "Numero",
-    "parent": "Mapeo Orden De Venta SAP",
-    "parentfield": "datos",
-    "parenttype": "Mapeo Orden De Venta SAP",
-    "tipo": "filter",
-    "valor": "198888"
    }
   ],
   "docstatus": 0,
   "doctype": "Mapeo Orden De Venta SAP",
-  "modified": "2026-12-08 18:57:57.652038",
+  "modified": "2026-12-10 23:51:02.825513",
   "name": "Mapeo Orden De Venta SAP"
  }
 ]
