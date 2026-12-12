@@ -885,10 +885,8 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
         fieldname="name",
     )
     if existente:
-        if existente.docstatus == 1:
-            return "omitido"
-        # borrador previo: eliminarlo para reintentar limpio
-        frappe.delete_doc(doctype, existente.name, force=1, ignore_permissions=True)
+        print(f"se omite porque ya existe: {existente}")
+        return
     # ---------- 7. Reposición ANTES del insert ----------
     _reponer_stock_faltante(items_stock_entry, company, sap_id)     # sin lote
     _reponer_lotes_faltantes(items_stock_entry, company, sap_id)    # con lote
