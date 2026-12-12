@@ -453,6 +453,205 @@ def _requiere_batch(lineas_sap, company):
     return False
 
 
+def _obtener_valuation_rate(item_code, warehouse, batch_no=None):
+    """
+    Valoración vigente del ítem (o del lote) en una bodega.
+    Devuelve 0.0 si no hay valoración.
+    """
+    if batch_no:
+        rows = frappe.db.sql(
+            """
+            SELECT valuation_rate
+            FROM `tabStock Ledger Entry`
+            WHERE item_code = %s
+              AND warehouse = %s
+              AND batch_no = %s
+              AND is_cancelled = 0
+              AND qty_after_transaction > 0
+            ORDER BY posting_date DESC, posting_time DESC, creation DESC
+            LIMIT 1
+            """,
+            (item_code, warehouse, batch_no),
+            as_list=True,
+        )
+        return flt(rows[0][0]) if rows and rows[0][0] else 0.0
+
+    val = frappe.db.get_value(
+        "Bin",
+        {"item_code": item_code, "warehouse": warehouse},
+        "valuation_rate",
+    )
+    return flt(val or 0)
+
+def _obtener_costo_item(item_code, warehouse=None):
+    """
+    Devuelve el costo unitario a usar como valuation_rate en la entrada de
+    reposición. Prioriza la valoración vigente en ERPNext para la bodega,
+    luego la valoración global del ítem, luego la última SLE con costo.
+    """
+    if not item_code:
+        return 0.0
+
+    # 1. Valoración en la bodega específica
+    if warehouse:
+        val = frappe.db.get_value(
+            "Bin",
+            {"item_code": item_code, "warehouse": warehouse},
+            "valuation_rate",
+        )
+        if val and flt(val) > 0:
+            return flt(val)
+
+    # 2. Valoración global del ítem
+    for field in ("valuation_rate", "last_purchase_rate"):
+        val = frappe.db.get_value("Item", item_code, field)
+        if val and flt(val) > 0:
+            return flt(val)
+
+    # 3. Última SLE con costo válido
+    rows = frappe.db.sql(
+        """
+        SELECT valuation_rate
+        FROM `tabStock Ledger Entry`
+        WHERE item_code = %s
+          AND is_cancelled = 0
+          AND valuation_rate > 0
+        ORDER BY posting_date DESC, posting_time DESC, creation DESC
+        LIMIT 1
+        """,
+        (item_code,),
+        as_list=True,
+    )
+    if rows and rows[0][0]:
+        return flt(rows[0][0])
+
+    return 0.0
+
+def _calcular_valuation_rate_sap(item_row, company):
+    """
+    Devuelve el costo unitario a usar en Material Receipt de reposición.
+
+    SAP entrega 'Price' por UoM de la línea. Como el Stock Entry usa UoM base
+    (conversion_factor=1), normalizamos: Price / Factor. Con Factor=1 (caso
+    típico en StockTransfers con UseBaseUnits=tYES) queda Price tal cual.
+    """
+    sap_cost = item_row.get("_sap_cost")
+    if sap_cost and flt(sap_cost) > 0:
+        factor = flt(item_row.get("_sap_cost_factor") or 1) or 1
+        return flt(sap_cost) / factor
+
+    # Fallback: valoración vigente en ERPNext
+    return _obtener_costo_item(
+        item_row.get("item_code"),
+        item_row.get("s_warehouse"),
+    ) or 1
+
+def _obtener_stock_item(item_code, warehouse):
+    """Stock físico total del ítem en una bodega."""
+    return flt(frappe.db.get_value(
+        "Bin",
+        {"item_code": item_code, "warehouse": warehouse},
+        "actual_qty",
+    ) or 0)
+
+def _reponer_stock_faltante(items_stock_entry, company, sap_id):
+    """
+    Ítems SIN lote: repone stock o valoración antes del insert.
+    Debe llamarse ANTES de doc.insert().
+    """
+    for row in items_stock_entry:
+        if row.get("_has_batch"):
+            continue
+
+        item_code = row.get("item_code")
+        warehouse = row.get("s_warehouse")
+        qty       = flt(row.get("qty") or 0)
+
+        if not item_code or not warehouse or qty <= 0:
+            continue
+
+        disponible = _obtener_stock_item(item_code, warehouse)
+        valuacion  = _obtener_valuation_rate(item_code, warehouse)
+
+        qty_a_reponer = 0.0
+        if disponible < qty:
+            qty_a_reponer = qty - disponible
+        elif valuacion <= 0:
+            # Hay stock, pero sin valoración: traemos la cantidad requerida
+            # a costo SAP para que la valoración deje de ser cero.
+            qty_a_reponer = qty
+
+        if qty_a_reponer <= 0:
+            continue
+
+        valuation_rate = _calcular_valuation_rate_sap(row, company)
+        print(
+            f"🔁 Reposición {item_code} en {warehouse}: "
+            f"{qty_a_reponer} @ {valuation_rate} "
+            f"(disp {disponible}, val {valuacion}, req {qty})"
+        )
+        _crear_stock_entry_entrada(
+            item_code=item_code,
+            qty=qty_a_reponer,
+            batch_no=None,
+            warehouse=warehouse,
+            valuation_rate=valuation_rate,
+        )
+
+def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
+    """
+    Ítems CON lote: repone stock o valoración de cada lote antes del insert.
+    Debe llamarse ANTES de doc.insert(). Los bundles se crean después en
+    _asignar_bundles.
+    """
+    for row in items_stock_entry:
+        if not row.get("_has_batch"):
+            continue
+
+        item_code   = row["item_code"]
+        warehouse   = row.get("s_warehouse")
+        batch_data  = row.get("_batch_data") or []
+
+        for lote in batch_data:
+            sap_batch_number = lote.get("BatchNumber")
+            qty_lote = flt(lote.get("Quantity") or 0)
+            if not sap_batch_number or qty_lote <= 0:
+                continue
+
+            batch_name = obtener_o_crear_batch(
+                item_code, lote.get("ExpiryDate"), sap_batch_number,
+            )
+            if not batch_name:
+                raise ValueError(
+                    f"No se pudo resolver lote '{sap_batch_number}' (recibo {sap_id})."
+                )
+
+            disponible = _obtener_stock_lote(item_code, warehouse, batch_name)
+            valuacion  = _obtener_valuation_rate(item_code, warehouse, batch_name)
+
+            qty_a_reponer = 0.0
+            if disponible < qty_lote:
+                qty_a_reponer = qty_lote - disponible
+            elif valuacion <= 0:
+                qty_a_reponer = qty_lote
+
+            if qty_a_reponer <= 0:
+                continue
+
+            valuation_rate = _calcular_valuation_rate_sap(row, company)
+            print(
+                f"🔁 Reposición lote {batch_name} ({item_code}) en {warehouse}: "
+                f"{qty_a_reponer} @ {valuation_rate} "
+                f"(disp {disponible}, val {valuacion}, req {qty_lote})"
+            )
+            _crear_stock_entry_entrada(
+                item_code=item_code,
+                qty=qty_a_reponer,
+                batch_no=batch_name,
+                warehouse=warehouse,
+                valuation_rate=valuation_rate,
+            )
+
 
 # ---------------------------------------------------------------------------
 # Proceso secundario y realiza una emisión de producción
@@ -541,6 +740,16 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
             item_row["_has_batch"]  = True
             item_row["_batch_data"] = linea.get("BatchNumbers") or []
 
+        # Costo desde SAP: en StockTransfer, Price SIEMPRE trae el costo unitario
+        if not item_row.get("valuation_rate"):
+            sap_cost = linea.get("Price") or linea.get("UnitPrice")
+            if sap_cost and flt(sap_cost) > 0:
+                # Price viene por la UoM de SAP; normalizamos a la UoM base del ítem
+                factor = flt(linea.get("Factor") or 1) or 1
+                item_row["_sap_cost"]          = flt(sap_cost)
+                item_row["_sap_cost_currency"] = linea.get("Currency")
+                item_row["_sap_cost_factor"]   = factor
+
         items_stock_entry.append(item_row)
 
     if not items_stock_entry:
@@ -572,6 +781,10 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
     if existente:
         print(f"SE Consumo {sap_id} ya existe ({existente}). Se omite.")
         return "omitido"
+
+    # ---------- 7. Reposición ANTES del insert ----------
+    _reponer_stock_faltante(items_stock_entry, company, sap_id)     # sin lote
+    _reponer_lotes_faltantes(items_stock_entry, company, sap_id)    # con lote
 
     doc = frappe.get_doc(dato_lista)
     doc.flags.ignore_permissions = True
@@ -638,6 +851,16 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
             item_row["_has_batch"]  = True
             item_row["_batch_data"] = linea.get("BatchNumbers") or []
 
+        # Costo desde SAP: en StockTransfer, Price SIEMPRE trae el costo unitario
+        if not item_row.get("valuation_rate"):
+            sap_cost = linea.get("Price") or linea.get("UnitPrice")
+            if sap_cost and flt(sap_cost) > 0:
+                # Price viene por la UoM de SAP; normalizamos a la UoM base del ítem
+                factor = flt(linea.get("Factor") or 1) or 1
+                item_row["_sap_cost"]          = flt(sap_cost)
+                item_row["_sap_cost_currency"] = linea.get("Currency")
+                item_row["_sap_cost_factor"]   = factor
+
         items_stock_entry.append(item_row)
 
     if not items_stock_entry:
@@ -658,12 +881,17 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
 
     existente = frappe.db.get_value(
         doctype,
-        filters={"custom_docentry": sap_id, "company": company, "docstatus": 1},
+        filters={"custom_docentry": sap_id, "company": company, "docstatus": ("<", 2)},
         fieldname="name",
     )
     if existente:
-        print(f"SE Material Issue {sap_id} ya existe ({existente}). Se omite.")
-        return "omitido"
+        if existente.docstatus == 1:
+            return "omitido"
+        # borrador previo: eliminarlo para reintentar limpio
+        frappe.delete_doc(doctype, existente.name, force=1, ignore_permissions=True)
+    # ---------- 7. Reposición ANTES del insert ----------
+    _reponer_stock_faltante(items_stock_entry, company, sap_id)     # sin lote
+    _reponer_lotes_faltantes(items_stock_entry, company, sap_id)    # con lote
 
     doc = frappe.get_doc(dato_lista)
     doc.flags.ignore_permissions = True
@@ -677,6 +905,7 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
     frappe.db.commit()
     print(f"Stock Entry {doc.name} creado y enviado para ajuste {sap_id}")
     return "procesado"
+
 
 
 
@@ -697,6 +926,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
         sap_id = None
         try:
             sap_id = lista_mapeo.get(sap_key_field)
+            sap_docnum = lista_mapeo.get("DocNum")
             if not sap_id:
                 _safe_log(
                     message=json.dumps(lista_mapeo, indent=2, default=str),
@@ -757,7 +987,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 pass
             _safe_log(
                 message=f"Error procesando emisión {sap_id}:\n\n{traceback.format_exc()}",
-                title=f"Sync SE {sap_id}",
+                title=f"Emisión o salida DocEntry {sap_id} - DocNum: {sap_docnum}",
                 sap_id=sap_id,
             )
             errores += 1

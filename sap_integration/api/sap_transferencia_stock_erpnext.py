@@ -220,6 +220,8 @@ def _reponer_stock_faltante(items_stock_entry, company, sap_id):
             warehouse=warehouse,
             valuation_rate=valuation_rate,
         )
+
+        
 def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
     """
     Ítems CON lote: repone stock o valoración de cada lote antes del insert.

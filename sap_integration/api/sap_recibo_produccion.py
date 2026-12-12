@@ -690,8 +690,8 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 frappe.db.rollback()
             except Exception:
                 pass
-            _safe_log(f"Error procesando recibo {sap_id}:\n\n{traceback.format_exc()}",
-                      f"Sync SE {sap_id}", sap_id=sap_id)
+            _safe_log(f"Error procesando recibo {sap_id} - Docnum: {sap_docnum}:\n\n{traceback.format_exc()}",
+                      f"Error Recibo o entrada Docentry {sap_id} - Docnum: {sap_docnum}", sap_id=sap_id)
             errores += 1
             continue
 
