@@ -51,6 +51,41 @@ def sincronizar_orden_venta_erpnext(docname=None):
         })
     return resultados
 
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _resolver_item_uom(uom_code, company):
+    if not uom_code:
+        return None
+    uom_erpnext =  frappe.get_value(
+                    "UOM",
+                    filters={
+                        "custom_absentry": uom_code,
+                        "custom_company": company,
+                    },
+                    fieldname="name"
+                )
+    return uom_erpnext
+
+def _resolver_item_factor_conversion(uom_erpnext):
+    if not uom_erpnext:
+        return
+    factor_conversion = frappe.get_value(
+                    "UOM Conversion Factor",
+                    filters={
+                        "from_uom": uom_erpnext,
+                    },
+                    fieldname="value"
+                )
+    return factor_conversion
+
+
+
+# ---------------------------------------------------------------------------
+# Proceso principal
+# ---------------------------------------------------------------------------
 def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages):
 
     sap_key_field = mapeo_lista["key_field"]

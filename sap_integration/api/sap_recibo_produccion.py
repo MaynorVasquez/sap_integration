@@ -71,6 +71,31 @@ def _resolver_item_erpnext(item_code_sap, company):
     )
     return rows[0][0] if rows else None
 
+def _resolver_item_uom(uom_code, company):
+    if not uom_code:
+        return None
+    uom_erpnext =  frappe.get_value(
+                    "UOM",
+                    filters={
+                        "custom_absentry": uom_code,
+                        "custom_company": company,
+                    },
+                    fieldname="name"
+                )
+    return uom_erpnext
+
+def _resolver_item_factor_conversion(uom_erpnext):
+    if not uom_erpnext:
+        return
+    factor_conversion = frappe.get_value(
+                    "UOM Conversion Factor",
+                    filters={
+                        "from_uom": uom_erpnext,
+                    },
+                    fieldname="value"
+                )
+    return factor_conversion
+
 
 def _resolver_almacen_erpnext(warehouse_sap, company):
     if not warehouse_sap:
@@ -383,8 +408,11 @@ def _procesar_entrada_produccion(lista_mapeo, lineas_sap, campos_head, campos_li
 
     for linea in lineas_sap:
         item_sap    = linea.get("ItemCode")
+        uom_sap     = linea.get("UoMEntry")
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
+        uom_erpnext = _resolver_item_uom(uom_sap, company)
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
         qty_linea   = float(linea.get("Quantity", 0) or 0)
 
         es_finished_item = False
@@ -414,14 +442,13 @@ def _procesar_entrada_produccion(lista_mapeo, lineas_sap, campos_head, campos_li
                 item_row[erp_field] = _coerce_sap_value(valor, erp_field)
 
         has_batch = frappe.db.get_value("Item", item_erp, "has_batch_no")
-        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom")
 
         item_row.update({
             "item_code":         item_erp,
             "qty":               qty_linea,
-            "uom":               stock_uom,
-            "stock_uom":         stock_uom,
-            "conversion_factor": 1,
+            "uom":               uom_erpnext,
+            "stock_uom":         uom_erpnext,
+            "conversion_factor": factor_conversion,
             "is_finished_item":  1 if es_finished_item else 0,
         })
         if es_finished_item:
@@ -507,8 +534,11 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
 
     for linea in lineas_sap:
         item_sap    = linea.get("ItemCode")
+        uom_sap     = linea.get("UoMEntry")
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
+        uom_erpnext = _resolver_item_uom(uom_sap, company)
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
         qty_linea   = float(linea.get("Quantity", 0) or 0)
 
         if not item_erp or not almacen_erp:
@@ -525,14 +555,13 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
                 item_row[erp_field] = _coerce_sap_value(valor, erp_field)
 
         has_batch = frappe.db.get_value("Item", item_erp, "has_batch_no")
-        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom")
 
         item_row.update({
             "item_code":         item_erp,
             "qty":               qty_linea,
-            "uom":               stock_uom,
-            "stock_uom":         stock_uom,
-            "conversion_factor": 1,
+            "uom":               uom_erpnext,
+            "stock_uom":         uom_erpnext,
+            "conversion_factor": factor_conversion,
             "t_warehouse":       almacen_erp,   # Material Receipt = destino
         })
         if has_batch:
