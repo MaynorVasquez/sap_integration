@@ -702,7 +702,7 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
         uom_erpnext = _resolver_item_uom(uom_sap, company)
         factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
-        qty_linea   = float(linea.get("Quantity", 0) or 0)
+        qty_linea = round(float(linea.get("Quantity", 0) or 0), 6)
 
         if not item_erp or not almacen_erp:
             _safe_log(
@@ -815,7 +815,7 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
         uom_erpnext = _resolver_item_uom(uom_sap, company)
         factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
-        qty_linea   = float(linea.get("Quantity", 0) or 0)
+        qty_linea = round(float(linea.get("Quantity", 0) or 0), 6)
 
         if not item_erp or not almacen_erp:
             _safe_log(
