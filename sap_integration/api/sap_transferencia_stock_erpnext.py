@@ -88,30 +88,39 @@ def _parse_sap_datetime(valor):
     return dt
 
 def _asignar_bundles(doc, items_stock_entry, company, sap_id):
-    """
-    Sólo crea y asigna Serial and Batch Bundles. La reposición ya se hizo
-    antes del insert en _reponer_lotes_faltantes.
-    """
-    batch_lookup = {}
-    for row in items_stock_entry:
-        if not row.get("_has_batch"):
-            continue
-        key = (row["item_code"], row.get("s_warehouse"))
-        batch_lookup[key] = row
 
-    for item_row in doc.items:
-        if not frappe.db.get_value("Item", item_row.item_code, "has_batch_no"):
+    if len(doc.items) != len(items_stock_entry):
+        _safe_log(
+            message=(
+                f"Descuadre de filas: doc.items={len(doc.items)} vs "
+                f"items_stock_entry={len(items_stock_entry)}"
+            ),
+            title=f"Transferencia {sap_id}: descuadre filas bundles",
+            sap_id=sap_id,
+        )
+
+    for idx, item_row in enumerate(doc.items):
+        row_data = items_stock_entry[idx] if idx < len(items_stock_entry) else {}
+
+        if not row_data.get("_has_batch"):
+            # Fallback: si el ítem en ERPNext requiere lote pero SAP no marcó
+            # _has_batch, es un error de la data → log y seguir (ERPNext validará).
+            if frappe.db.get_value("Item", item_row.item_code, "has_batch_no"):
+                raise ValueError(
+                    f"Ítem {item_row.item_code} requiere lote pero no llegó "
+                    f"BatchNumbers de SAP (transferencia {sap_id}, fila {item_row.idx})."
+                )
             continue
 
-        source_row = batch_lookup.get((item_row.item_code, item_row.s_warehouse))
-        if not source_row:
+        batch_data = row_data.get("_batch_data") or []
+        if not batch_data:
             raise ValueError(
                 f"Ítem {item_row.item_code} requiere lote pero no llegó "
-                f"BatchNumbers de SAP (recibo {sap_id})."
+                f"BatchNumbers de SAP (transferencia {sap_id}, fila {item_row.idx})."
             )
 
         entries = []
-        for lote in source_row["_batch_data"]:
+        for lote in batch_data:
             sap_batch_number = lote.get("BatchNumber")
             qty_lote = flt(lote.get("Quantity") or 0)
             if not sap_batch_number or qty_lote <= 0:
@@ -121,7 +130,10 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
                 item_row.item_code, lote.get("ExpiryDate"), sap_batch_number,
             )
             if not batch_name:
-                raise ValueError(f"No se pudo resolver el lote '{sap_batch_number}'")
+                raise ValueError(
+                    f"No se pudo resolver el lote '{sap_batch_number}' "
+                    f"para {item_row.item_code} (transferencia {sap_id})."
+                )
 
             entries.append({
                 "batch_no": batch_name,
@@ -131,6 +143,21 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
 
         if not entries:
             continue
+
+
+        qty_esperada = flt(item_row.transfer_qty or item_row.qty)
+        suma_sap = sum(flt(e["qty"]) for e in entries)
+
+        if qty_esperada and suma_sap > 0 and abs(suma_sap - qty_esperada) > 1e-9:
+            if len(entries) == 1:
+                entries[0]["qty"] = qty_esperada
+            else:
+                factor = qty_esperada / suma_sap
+                for e in entries:
+                    e["qty"] = flt(e["qty"]) * factor
+                # Ajustar la última entrada por el residuo de redondeo
+                diff = qty_esperada - sum(flt(e["qty"]) for e in entries)
+                entries[-1]["qty"] = flt(entries[-1]["qty"]) + diff
 
         bundle = frappe.get_doc({
             "doctype": "Serial and Batch Bundle",
@@ -224,24 +251,23 @@ def _reponer_stock_faltante(items_stock_entry, company, sap_id):
         
 def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
     """
-    Ítems CON lote: repone stock o valoración de cada lote antes del insert.
-    Debe llamarse ANTES de doc.insert(). Los bundles se crean después en
-    _asignar_bundles.
+    Ítems CON lote: repone stock o valoración por (item, warehouse, batch)
+    agregado entre TODAS las filas del documento. Evita sub-reponer cuando
+    el mismo lote aparece en varias líneas hacia distintos destinos.
     """
+    # 1) Agregar cantidades necesarias por (item, warehouse, batch)
+    needed = {}
+    ref_row = {}
     for row in items_stock_entry:
         if not row.get("_has_batch"):
             continue
-
-        item_code   = row["item_code"]
-        warehouse   = row.get("s_warehouse")
-        batch_data  = row.get("_batch_data") or []
-
-        for lote in batch_data:
+        item_code  = row["item_code"]
+        warehouse  = row.get("s_warehouse")
+        for lote in (row.get("_batch_data") or []):
             sap_batch_number = lote.get("BatchNumber")
             qty_lote = flt(lote.get("Quantity") or 0)
             if not sap_batch_number or qty_lote <= 0:
                 continue
-
             batch_name = obtener_o_crear_batch(
                 item_code, lote.get("ExpiryDate"), sap_batch_number,
             )
@@ -249,32 +275,37 @@ def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
                 raise ValueError(
                     f"No se pudo resolver lote '{sap_batch_number}' (recibo {sap_id})."
                 )
+            key = (item_code, warehouse, batch_name)
+            needed[key] = needed.get(key, 0.0) + qty_lote
+            ref_row.setdefault(key, row)
 
-            disponible = _obtener_stock_lote(item_code, warehouse, batch_name)
-            valuacion  = _obtener_valuation_rate(item_code, warehouse, batch_name)
+    # 2) Reponer solo el total necesario por clave
+    for (item_code, warehouse, batch_name), qty_total in needed.items():
+        disponible = _obtener_stock_lote(item_code, warehouse, batch_name)
+        valuacion  = _obtener_valuation_rate(item_code, warehouse, batch_name)
 
-            qty_a_reponer = 0.0
-            if disponible < qty_lote:
-                qty_a_reponer = qty_lote - disponible
-            elif valuacion <= 0:
-                qty_a_reponer = qty_lote
+        qty_a_reponer = 0.0
+        if disponible < qty_total:
+            qty_a_reponer = qty_total - disponible
+        elif valuacion <= 0:
+            qty_a_reponer = qty_total
 
-            if qty_a_reponer <= 0:
-                continue
+        if qty_a_reponer <= 0:
+            continue
 
-            valuation_rate = _calcular_valuation_rate_sap(row, company)
-            print(
-                f"🔁 Reposición lote {batch_name} ({item_code}) en {warehouse}: "
-                f"{qty_a_reponer} @ {valuation_rate} "
-                f"(disp {disponible}, val {valuacion}, req {qty_lote})"
-            )
-            _crear_stock_entry_entrada(
-                item_code=item_code,
-                qty=qty_a_reponer,
-                batch_no=batch_name,
-                warehouse=warehouse,
-                valuation_rate=valuation_rate,
-            )
+        valuation_rate = _calcular_valuation_rate_sap(ref_row[(item_code, warehouse, batch_name)], company)
+        print(
+            f"🔁 Reposición lote {batch_name} ({item_code}) en {warehouse}: "
+            f"{qty_a_reponer} @ {valuation_rate} "
+            f"(disp {disponible}, val {valuacion}, total req {qty_total})"
+        )
+        _crear_stock_entry_entrada(
+            item_code=item_code,
+            qty=qty_a_reponer,
+            batch_no=batch_name,
+            warehouse=warehouse,
+            valuation_rate=valuation_rate,
+        )
 
 def _crear_stock_entry_entrada(item_code, qty, batch_no, warehouse, valuation_rate=1):
 
