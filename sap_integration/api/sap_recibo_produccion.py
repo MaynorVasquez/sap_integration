@@ -1,5 +1,6 @@
 import frappe
 import json
+import hashlib
 import traceback
 from frappe.utils import get_datetime, getdate, today, nowdate, add_days,flt
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
@@ -201,33 +202,35 @@ def _mapear_cabecera(lista_mapeo, campos_head):
     return dato_lista
 
 def _asignar_bundles_material_receipt(doc, items_stock_entry, company, sap_id):
-    """Asigna bundles como Inward para todas las filas (Material Receipt)."""
-    batch_lookup = {}
-    for row in items_stock_entry:
-        if not row.get("_has_batch"):
+    """Asigna bundles como Inward para todas las filas (Material Receipt).
+    Empareja por índice para soportar varias líneas del mismo ítem/almacén."""
+    if len(doc.items) != len(items_stock_entry):
+        _safe_log(
+            f"Descuadre de filas doc.items={len(doc.items)} vs "
+            f"items_stock_entry={len(items_stock_entry)}",
+            f"Recibo {sap_id}: descuadre filas bundles",
+            sap_id=sap_id,
+        )
+
+    for idx, item_row in enumerate(doc.items):
+        row_data = items_stock_entry[idx] if idx < len(items_stock_entry) else {}
+        if not row_data.get("_has_batch"):
             continue
-        key = (row["item_code"], row.get("t_warehouse"))
-        batch_lookup[key] = row["_batch_data"]
-    
-    for item_row in doc.items:
+
+        batch_data = row_data.get("_batch_data") or []
         warehouse = item_row.t_warehouse or item_row.s_warehouse
         item_has_batch = frappe.db.get_value("Item", item_row.item_code, "has_batch_no")
-        batch_data = batch_lookup.get((item_row.item_code, warehouse)) or []
-        
-        if not batch_data:
-            for (it, _wh), data in batch_lookup.items():
-                if it == item_row.item_code and data:
-                    batch_data = data
-                    break
-        
+
         if item_has_batch and not batch_data:
             raise ValueError(
                 f"Ítem {item_row.item_code} requiere lote pero no llegó "
-                f"BatchNumbers de SAP (recibo {sap_id})."
+                f"BatchNumbers de SAP (recibo {sap_id}, fila {item_row.idx})."
             )
         if not batch_data:
             continue
-        
+
+        qty_esperada = flt(item_row.transfer_qty or item_row.stock_qty or item_row.qty)
+
         bundle_name = crear_paquete_de_lotes(
             item_code=item_row.item_code,
             warehouse=warehouse,
@@ -237,49 +240,41 @@ def _asignar_bundles_material_receipt(doc, items_stock_entry, company, sap_id):
             voucher_detail_no=item_row.name,
             company=company,
             type_of_transaction="Inward",
+            qty_esperada=qty_esperada,
         )
         if bundle_name:
             item_row.serial_and_batch_bundle = bundle_name
             item_row.db_update()
 
-
-
 def _asignar_bundles(doc, items_stock_entry, company, sap_id):
-    """
-    Crea los Serial and Batch Bundles para las filas con lote y los asigna.
-    Lookup por (item_code, warehouse) con fallback por item_code (ERPNext
-    puede cambiar el warehouse durante validate).
-    """
-    batch_lookup = {}
-    for row in items_stock_entry:
-        if not row.get("_has_batch"):
+    """Crea los Serial and Batch Bundles para Manufacture emparejando por índice."""
+    if len(doc.items) != len(items_stock_entry):
+        _safe_log(
+            f"Descuadre de filas doc.items={len(doc.items)} vs "
+            f"items_stock_entry={len(items_stock_entry)}",
+            f"Recibo {sap_id}: descuadre filas bundles",
+            sap_id=sap_id,
+        )
+
+    for idx, item_row in enumerate(doc.items):
+        row_data = items_stock_entry[idx] if idx < len(items_stock_entry) else {}
+        if not row_data.get("_has_batch"):
             continue
-        key = (row["item_code"], row.get("t_warehouse") or row.get("s_warehouse"))
-        batch_lookup[key] = row["_batch_data"]
 
-    for item_row in doc.items:
-        warehouse      = item_row.t_warehouse or item_row.s_warehouse
+        batch_data = row_data.get("_batch_data") or []
         item_has_batch = frappe.db.get_value("Item", item_row.item_code, "has_batch_no")
-        batch_data     = batch_lookup.get((item_row.item_code, warehouse)) or []
-
-        #Fallback: si ERPNext cambió el warehouse en validate, buscar por item_code
-        if not batch_data:
-            for (it, _wh), data in batch_lookup.items():
-                if it == item_row.item_code and data:
-                    batch_data = data
-                    break
 
         if item_has_batch and not batch_data:
             raise ValueError(
                 f"Ítem {item_row.item_code} requiere lote pero no llegó "
-                f"BatchNumbers de SAP (recibo {sap_id})."
+                f"BatchNumbers de SAP (recibo {sap_id}, fila {item_row.idx})."
             )
-
         if not batch_data:
             continue
 
         type_of_transaction = "Inward" if item_row.is_finished_item else "Outward"
-        almacen_lote        = item_row.t_warehouse if item_row.is_finished_item else item_row.s_warehouse
+        almacen_lote = item_row.t_warehouse if item_row.is_finished_item else item_row.s_warehouse
+        qty_esperada = flt(item_row.transfer_qty or item_row.stock_qty or item_row.qty)
 
         bundle_name = crear_paquete_de_lotes(
             item_code=item_row.item_code,
@@ -290,6 +285,7 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
             voucher_detail_no=item_row.name,
             company=company,
             type_of_transaction=type_of_transaction,
+            qty_esperada=qty_esperada,
         )
         if bundle_name:
             item_row.serial_and_batch_bundle = bundle_name
@@ -298,7 +294,7 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
 
 def crear_paquete_de_lotes(item_code, warehouse, lotes_sap,
                            voucher_type, voucher_no, voucher_detail_no,
-                           company, type_of_transaction):
+                           company, type_of_transaction, qty_esperada=None):
     if type_of_transaction not in ("Inward", "Outward"):
         frappe.throw(f"type_of_transaction inválido: {type_of_transaction}")
 
@@ -314,6 +310,7 @@ def crear_paquete_de_lotes(item_code, warehouse, lotes_sap,
         "has_batch_no":        1,
     })
 
+    lotes_validos = []
     for lote in lotes_sap:
         sap_batch_number = lote.get("BatchNumber")
         if not sap_batch_number:
@@ -322,7 +319,34 @@ def crear_paquete_de_lotes(item_code, warehouse, lotes_sap,
                 title=f"Bundle {item_code}: lote sin BatchNumber",
             )
             continue
+        lotes_validos.append(lote)
 
+    if not lotes_validos:
+        return None
+
+    cantidades = [flt(l.get("Quantity") or l.get("qty") or 0) for l in lotes_validos]
+    suma_sap = sum(cantidades)
+    objetivo = flt(qty_esperada) if qty_esperada is not None else suma_sap
+
+    # Asegurar que la suma de los lotes coincida exactamente con la fila del SE
+    if objetivo and suma_sap > 0:
+        if len(lotes_validos) == 1:
+            cantidades_ajustadas = [objetivo]
+        else:
+            factor = objetivo / suma_sap
+            cantidades_ajustadas = [c * factor for c in cantidades]
+            diff = objetivo - sum(cantidades_ajustadas)
+            cantidades_ajustadas[-1] += diff
+    elif objetivo and suma_sap == 0:
+        if len(lotes_validos) == 1:
+            cantidades_ajustadas = [objetivo]
+        else:
+            cantidades_ajustadas = [objetivo / len(lotes_validos)] * len(lotes_validos)
+    else:
+        cantidades_ajustadas = cantidades
+
+    for lote, qty_lote in zip(lotes_validos, cantidades_ajustadas):
+        sap_batch_number = lote.get("BatchNumber")
         batch_name = obtener_o_crear_batch(
             item_code, lote.get("ExpiryDate"), sap_batch_number,
         )
@@ -334,7 +358,7 @@ def crear_paquete_de_lotes(item_code, warehouse, lotes_sap,
 
         bundle.append("entries", {
             "batch_no":  batch_name,
-            "qty":       lote.get("Quantity"),
+            "qty":       qty_lote,
             "warehouse": warehouse,
         })
 
@@ -412,7 +436,8 @@ def _procesar_entrada_produccion(lista_mapeo, lineas_sap, campos_head, campos_li
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
         uom_erpnext = _resolver_item_uom(uom_sap, company)
-        factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext) or 1
+        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
         qty_linea   = float(linea.get("Quantity", 0) or 0)
 
         es_finished_item = False
@@ -447,7 +472,7 @@ def _procesar_entrada_produccion(lista_mapeo, lineas_sap, campos_head, campos_li
             "item_code":         item_erp,
             "qty":               qty_linea,
             "uom":               uom_erpnext,
-            "stock_uom":         uom_erpnext,
+            "stock_uom":         stock_uom,
             "conversion_factor": factor_conversion,
             "is_finished_item":  1 if es_finished_item else 0,
         })
@@ -538,8 +563,12 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
         uom_erpnext = _resolver_item_uom(uom_sap, company)
-        factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext) or 1
+        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
         qty_linea   = float(linea.get("Quantity", 0) or 0)
+
+        print(f"Codigo encontrado: {item_erp} --- UOM: {uom_erpnext}")
+        print(f"Factor de conversion: {factor_conversion} ")
 
         if not item_erp or not almacen_erp:
             _safe_log(f"Línea {item_sap}: ítem o almacén sin resolver "
@@ -560,7 +589,7 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
             "item_code":         item_erp,
             "qty":               qty_linea,
             "uom":               uom_erpnext,
-            "stock_uom":         uom_erpnext,
+            "stock_uom":         stock_uom,
             "conversion_factor": factor_conversion,
             "t_warehouse":       almacen_erp,   # Material Receipt = destino
         })
@@ -569,6 +598,8 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
             item_row["_batch_data"] = linea.get("BatchNumbers") or []
 
         items_stock_entry.append(item_row)
+
+    #print(f"Datos: {json.dumps(items_stock_entry, indent=2)}")
 
     if not items_stock_entry:
         _safe_log("No se generó ninguna fila válida para el ajuste.",
@@ -582,6 +613,8 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
         "stock_entry_type":  "Material Receipt",
         "items":             items_stock_entry,
     })
+
+    #print(f"Datos: {json.dumps(dato_lista, indent=2)}")
 
     existente = frappe.db.get_value(
         doctype,
