@@ -89,17 +89,6 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                     )
                     continue
 
-                if len(base_entries) > 1:
-                    failed += 1
-                    frappe.log_error(
-                        message=(
-                            f"La cancelación SAP DocEntry {DocEntry} referencia "
-                            f"múltiples facturas base: {sorted(base_entries)}."
-                        ),
-                        title=f"Cancelación SAP ambigua: {DocNum}",
-                    )
-                    continue
-
                 for base_entry in base_entries:
                     invoice_name = frappe.db.get_value(
                         "Sales Invoice",

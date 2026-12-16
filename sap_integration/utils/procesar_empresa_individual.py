@@ -75,6 +75,8 @@ def procesar_empresa_individual(config,
         top = 20
         skip = 0
         page_count = 0
+        processing_complete = True
+        processing_failures = 0
         seen_pages = set()
         max_pages = int(frappe.conf.get("sap_max_pages") or 10000)
 
@@ -135,12 +137,13 @@ def procesar_empresa_individual(config,
         # 🏭 Procesar datos
         if detalles:
             resultados = procesar_datos(
-                detalles,  # 👈 lista completa
+                detalles,
                 mapeo_lista,
                 doctype_target,
                 empresa.company,
                 debug_messages
             )
+
             processing_complete = True
             processing_failures = 0
             if isinstance(resultados, dict) and "processed" in resultados:
@@ -148,20 +151,34 @@ def procesar_empresa_individual(config,
                 processing_failures = int(resultados.get("failed") or 0)
                 processing_complete = bool(resultados.get("complete", processing_failures == 0))
             else:
-                # Contrato heredado: conservarlo hasta migrar cada procesador.
-                total_procesados = 0 #len(resultados)
+                total_procesados = 0
 
-            if fila_id and processing_complete:
-                frappe.db.set_value("Campos Delta Load", fila_id, "date_time", hora_exacta)
-                frappe.db.commit()
-                print(f"se actualizo la hora {hora_exacta}")
-            elif not processing_complete:
+            bloquear_delta = bool(frappe.conf.get("sap_block_delta_on_error", False))
+
+            if not processing_complete and bloquear_delta:
                 raise RuntimeError(
                     f"Procesamiento incompleto ({processing_failures} errores); "
-                    "no se avanzó el delta."
+                    "no se avanzó el delta (sap_block_delta_on_error=True)."
                 )
-            elif not fila_id:
+
+            if fila_id:
+                frappe.db.set_value("Campos Delta Load", fila_id, "date_time", hora_exacta)
+                frappe.db.commit()
+                print(f"se actualizó la hora {hora_exacta}")
+                if processing_failures > 0:
+                    print(
+                        f"⚠ Delta avanzó con {processing_failures} errores. "
+                        f"El técnico debe revisar el Error Log y corregir en SAP; "
+                        f"al corregir, SAP actualizará UpdateDate y el registro "
+                        f"reaparecerá en el próximo delta."
+                    )
+                    debug_messages.append(
+                        f"Delta avanzado con {processing_failures} errores. "
+                        f"Revisar Error Log y corregir en SAP para reintentar."
+                    )
+            else:
                 debug_messages.append("⚠ No hay datos para procesar")
+
 
     except Exception as e:
         sync_failed = True
@@ -184,18 +201,31 @@ def procesar_empresa_individual(config,
         if session:
             session.close()
         if not sync_failed:
+            # Estado del log: si hubo errores por registro, lo reflejamos en el
+            # campo errores pero el status general sigue siendo exitoso porque
+            # el delta sí avanzó.
+            errores_log = ""
+            if processing_failures > 0:
+                errores_log = (
+                    f"{processing_failures} errores registrados en Error Log. "
+                    f"Delta avanzado; el técnico debe revisar y corregir en SAP. "
+                    f"Al corregir, SAP actualizará UpdateDate y el registro "
+                    f"reaparecerá en el próximo delta."
+                )
+
             log_sincronizacion(
                 doctype=doctype_logs,
                 docname=docname,
-                company = empresa.company,
+                company=empresa.company,
                 status="Exitoso" if total_procesados > 0 else "Sin cambios",
                 total=total_procesados,
-                detalles=detalles, #Json devuelto
-                errores=""
+                detalles=detalles,
+                errores=errores_log
             )
     return {
         "empresa": empresa.company,
         "total": total_procesados,
+        "errores": processing_failures,
         "status": "error" if sync_failed else ("success" if total_procesados > 0 else "warning"),
         "debug": debug_messages
     }
