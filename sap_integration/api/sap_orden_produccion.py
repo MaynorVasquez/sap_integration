@@ -2,7 +2,7 @@ import frappe
 import json
 import traceback
 import hashlib
-from frappe.utils import get_datetime
+from frappe.utils import get_datetime, getdate
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 
 
@@ -153,9 +153,164 @@ def _get_item_stock_uom(item_code):
         return None
     return frappe.db.get_value("Item", item_code, "stock_uom")
 
+def _normalizar_fechas_wo(dato_lista, sap_id=None):
+
+    psd = dato_lista.get("planned_start_date")
+    ped = dato_lista.get("planned_end_date")
+    edd = dato_lista.get("expected_delivery_date")
+
+    ajustes = []
+
+    # Regla 1: planned_end_date >= planned_start_date
+    if psd and ped:
+        try:
+            if getdate(ped) < getdate(psd):
+                ajustes.append(
+                    f"planned_end_date ({ped}) < planned_start_date ({psd}) "
+                    f"→ planned_end_date = {psd}"
+                )
+                dato_lista["planned_end_date"] = psd
+                ped = psd   # para que la regla 2 compare contra el valor ya normalizado
+        except Exception:
+            pass
+
+    # Regla 2: expected_delivery_date >= planned_end_date
+    if ped and edd:
+        try:
+            if getdate(edd) < getdate(ped):
+                ajustes.append(
+                    f"expected_delivery_date ({edd}) < planned_end_date ({ped}) "
+                    f"→ expected_delivery_date = {ped}"
+                )
+                dato_lista["expected_delivery_date"] = ped
+                edd = ped
+        except Exception:
+            pass
+
+    # Regla 3 (defensiva): expected_delivery_date >= planned_start_date
+    # Solo dispara si SAP mandó start + expected pero NO mandó end
+    if psd and edd:
+        try:
+            if getdate(edd) < getdate(psd):
+                ajustes.append(
+                    f"expected_delivery_date ({edd}) < planned_start_date ({psd}) "
+                    f"→ expected_delivery_date = {psd}"
+                )
+                dato_lista["expected_delivery_date"] = psd
+        except Exception:
+            pass
+
+    if ajustes:
+        msg = (
+            f"WO {sap_id}: fechas normalizadas "
+            f"(SAP permitió fechas invertidas): " + "; ".join(ajustes)
+        )
+        print(f"⚠ {msg}")
+        _safe_log(
+            message=msg,
+            title=f"WO {sap_id}: fechas normalizadas",
+            sap_id=sap_id,
+        )
+
+def _resolver_wip_warehouse(company, fg_warehouse=None):
+
+    default_wip = frappe.db.get_single_value(
+        "Manufacturing Settings", "default_wip_warehouse"
+    )
+
+    if default_wip:
+        wh_company = frappe.db.get_value("Warehouse", default_wip, "company")
+        if wh_company == company:
+            return default_wip
+        print(
+            f"⚠ Manufacturing Settings.default_wip_warehouse ({default_wip}) "
+            f"pertenece a {wh_company}, no a {company}. Se omite y se usa fallback."
+        )
+
+    if fg_warehouse:
+        return fg_warehouse
+
+    return None
+
+
 # ---------------------------------------------------------------------------
-# Proceso principal
+# Proceso secundario que actualiza las wo
 # ---------------------------------------------------------------------------
+def _actualizar_wo_enviada(doc, dato_lista, required_items, hash_actual,
+                            es_wo_especial=False):
+    """
+    Actualiza una WO ya enviada (docstatus=1) sin crear una nueva.
+    Solo modifica lo que es seguro modificar. Lanza ValueError si no lo es.
+    """
+    nueva_qty    = dato_lista.get("qty")
+    produced_qty = doc.produced_qty or 0
+
+    if nueva_qty is not None and nueva_qty < produced_qty:
+        raise ValueError(
+            f"No se puede reducir qty a {nueva_qty}: "
+            f"ya hay {produced_qty} producidas en {doc.name}"
+        )
+
+    nuevos = {it["item_code"]: it for it in required_items}
+
+    for r in list(doc.required_items):
+        if r.item_code in nuevos:
+            nueva_req   = nuevos[r.item_code].get("required_qty", r.required_qty)
+            transferred = r.transferred_qty or 0
+            consumed    = r.consumed_qty    or 0
+
+            if nueva_req < transferred:
+                raise ValueError(
+                    f"{r.item_code}: nueva required_qty {nueva_req} "
+                    f"< transferred_qty {transferred} en {doc.name}"
+                )
+            if nueva_req < consumed:
+                raise ValueError(
+                    f"{r.item_code}: nueva required_qty {nueva_req} "
+                    f"< consumed_qty {consumed} en {doc.name}"
+                )
+
+            r.required_qty = nueva_req
+            for k, v in nuevos[r.item_code].items():
+                if k in ("item_code", "required_qty"):
+                    continue
+                if hasattr(r, k):
+                    setattr(r, k, v)
+
+            del nuevos[r.item_code]
+        else:
+            if (r.transferred_qty or 0) > 0 or (r.consumed_qty or 0) > 0:
+                raise ValueError(
+                    f"{r.item_code}: tiene movimientos "
+                    f"(transferred={r.transferred_qty}, consumed={r.consumed_qty}), "
+                    f"no se puede eliminar de {doc.name}"
+                )
+            doc.remove(r)
+
+    for it in nuevos.values():
+        doc.append("required_items", it)
+
+    for field, value in dato_lista.items():
+        if field in ("doctype", "required_items", "qty"):
+            continue
+        setattr(doc, field, value)
+
+    if nueva_qty is not None:
+        doc.qty = nueva_qty
+    doc.update_planned_qty = 1
+    doc.custom_sap_wo_hash = hash_actual
+
+    doc.flags.ignore_permissions = True
+    doc.flags.ignore_validate_update_after_submit = True
+    # ✅ FIX: para WOs especiales, evitar validate() al guardar
+    if es_wo_especial:
+        doc.flags.ignore_validate = True
+        doc.flags.ignore_mandatory = True
+
+    doc.save()
+    doc.reload()
+
+
 # ---------------------------------------------------------------------------
 # Proceso principal
 # ---------------------------------------------------------------------------
@@ -195,34 +350,42 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 errores += 1
                 continue
 
-            # ---------- 2. BOM fantasma (solo para satisfacer ERPNext) ----------
-            bom_no = _obtener_bom_activo(ItemCode_ERPNEXT, company)
-            if not bom_no:
-                _safe_log(
-                    message=f"No existe BOM activo para {ItemCode_ERPNEXT} en {company}",
-                    title=f"WO {sap_id}: sin BOM",
-                    sap_id=sap_id,
-                )
-                errores += 1
-                continue
+            tipo_orden_sap = lista_mapeo.get("ProductionOrderType")
+            print(f"Tipo de orden: {tipo_orden_sap}")
+            es_wo_especial = (tipo_orden_sap == "bopotSpecial")
+            print(f"WO tipo especial: {es_wo_especial}")
 
-            # ---------- 3. Cabecera mapeada (qty, fechas, etc.) ----------
+            # ---------- 2. BOM fantasma (solo para satisfacer ERPNext) ----------
+            # ---------- 2. BOM (solo requerido para WOs no especiales) ----------
+            if not es_wo_especial:
+                bom_no = _obtener_bom_activo(ItemCode_ERPNEXT, company)
+                if not bom_no:
+                    _safe_log(
+                        message=f"No existe BOM activo para {ItemCode_ERPNEXT} en {company}",
+                        title=f"WO {sap_id}: sin BOM",
+                        sap_id=sap_id,
+                    )
+                    errores += 1
+                    continue
+            else:
+                bom_no = None
+                print(f"WO {sap_id} es de tipo 'bopotSpecial'. Se creará sin BOM.")
+
+            # ⚠️ AQUÍ ESTABA EL BLOQUE DUPLICADO — ELIMINADO COMPLETAMENTE
+
+            # ---------- 3. Cabecera mapeada ----------
             dato_lista = {}
             for erp_field, sap_field in campos_head.items():
-
-                # Campos que NUNCA vienen del mapeo de cabecera
                 if erp_field in ("production_item", "bom_no", "company",
-                                "required_items", "from_bom"):
+                                 "required_items", "from_bom"):
                     continue
 
                 valor = lista_mapeo.get(sap_field)
 
-                # ---- Conversión de fechas/horas ISO 8601 → datetime de Frappe ----
                 if erp_field in ("planned_start_date", "planned_end_date", "expected_delivery_date"):
                     if valor:
                         valor = _parse_sap_datetime(valor)
 
-                # Traducir códigos SAP → names de ERPNext
                 if erp_field in ("source_warehouse", "fg_warehouse"):
                     almacen = _resolver_almacen_erpnext(valor, company)
                     if not almacen:
@@ -231,13 +394,12 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                             title=f"WO {sap_id}: {erp_field} sin resolver",
                             sap_id=sap_id,
                         )
-                        # Decisión: si falta un almacén obligatorio, saltar el WO
                         if erp_field in ("fg_warehouse", "wip_warehouse"):
                             raise ValueError(f"Almacén obligatorio no resuelto: {erp_field}={valor}")
-                        continue  # scrap/source son opcionales, se omiten si no resuelven
+                        continue
                     valor = almacen
 
-                dato_lista[erp_field] = valor   # ✅ usas el valor (posiblemente traducido)
+                dato_lista[erp_field] = valor
 
             dato_lista["production_item"] = ItemCode_ERPNEXT
             dato_lista["bom_no"]          = bom_no
@@ -245,12 +407,35 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
             dato_lista["from_bom"]        = 0
             dato_lista["stock_uom"]       = _get_item_stock_uom(ItemCode_ERPNEXT)
 
-            # ---------- 4. required_items DESDE SAP (ProductionOrderLines) ----------
+            # Resolver wip_warehouse (SAP no lo manda; ERPNext lo exige en on_submit)
+            if not dato_lista.get("wip_warehouse"):
+                dato_lista["wip_warehouse"] = _resolver_wip_warehouse(
+                    company,
+                    fg_warehouse=dato_lista.get("fg_warehouse"),
+                )
+                print(
+                    f"WO {sap_id}: wip_warehouse resuelto → "
+                    f"{dato_lista['wip_warehouse']}"
+                )
+                if not dato_lista["wip_warehouse"]:
+                    _safe_log(
+                        message=(
+                            f"No se pudo resolver wip_warehouse para WO {sap_id}. "
+                            f"Company sin default_wip_warehouse y fg_warehouse "
+                            f"tampoco vino en el mapeo."
+                        ),
+                        title=f"WO {sap_id}: wip_warehouse sin resolver",
+                        sap_id=sap_id,
+                    )
+
+            _normalizar_fechas_wo(dato_lista, sap_id=sap_id)
+
+            # ---------- 4. required_items DESDE SAP ----------
             required_items = []
             for linea in (lista_mapeo.get("ProductionOrderLines") or []):
                 linea_sap_code = linea.get("ItemNo")
                 linea_erp      = _resolver_item_erpnext(linea_sap_code, company)
-                
+
                 if not linea_erp:
                     _safe_log(
                         message=f"Línea {linea_sap_code} sin ítem ERPNext en {company}",
@@ -260,17 +445,13 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                     continue
 
                 item_data = {}
-                item_data["stock_uom"]  = _get_item_stock_uom(linea_sap_code)
+                item_data["stock_uom"] = _get_item_stock_uom(linea_sap_code)
                 for erp_field, sap_field in campos_lineas.items():
                     if erp_field in ("item_code", "item"):
                         continue
-        
                     valor = linea.get(sap_field)
-
-                    # Almacén: traducir código SAP → name ERPNext
                     if erp_field == "source_warehouse":
                         valor = _resolver_almacen_erpnext(valor, company) or valor
-
                     item_data[erp_field] = valor
 
                 item_data["item_code"] = linea_erp
@@ -290,9 +471,9 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
             # ---------- 5. Hash / existente ----------
             hash_actual = _calcular_hash_wo(lista_mapeo, campos_head, campos_lineas)
 
-            filtros = {"company": company, 
-                        erp_key_field: sap_id,
-                        "docstatus": ["!=", 2]}
+            filtros = {"company": company,
+                       erp_key_field: sap_id,
+                       "docstatus": ["!=", 2]}
             existente = frappe.get_all(doctype, filters=filtros, limit=1)
 
             if existente:
@@ -314,17 +495,24 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                         doc.append("required_items", it)
                     doc.custom_sap_wo_hash = hash_actual
                     doc.flags.ignore_permissions = True
+                    # ✅ FIX: flags para WOs especiales
+                    if es_wo_especial:
+                        doc.flags.ignore_validate = True
+                        doc.flags.ignore_mandatory = True
                     doc.save()
+                    if es_wo_especial:
+                        doc.flags.ignore_validate = True
                     doc.submit()
                     print(f"WO {sap_id} (actualizada y enviada)")
 
                 # -------- WO YA enviada → intentar actualizar in-place --------
                 elif doc.docstatus == 1:
                     try:
-                        _actualizar_wo_enviada(doc, dato_lista, required_items, hash_actual)
+                        # ✅ FIX: pasar es_wo_especial a la función de update
+                        _actualizar_wo_enviada(doc, dato_lista, required_items,
+                                               hash_actual, es_wo_especial=es_wo_especial)
                         print(f"WO {sap_id} (actualizada in-place)")
                     except ValueError as e:
-                        # No es seguro modificar → log y NO tocar la WO
                         _safe_log(
                             message=str(e),
                             title=f"WO {sap_id}: no se puede actualizar in-place",
@@ -333,7 +521,6 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                         errores += 1
                         continue
                     except Exception:
-                        # Cualquier otro fallo inesperado → log completo
                         _safe_log(
                             message=f"Error actualizando WO {sap_id}:\n\n{traceback.format_exc()}",
                             title=f"Sync WO {sap_id}: update in-place falló",
@@ -342,7 +529,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                         errores += 1
                         continue
 
-                # -------- WO cancelada (docstatus=2) → recrear --------
+                # -------- WO cancelada → recrear --------
                 else:
                     nuevo = frappe.copy_doc(doc)
                     nuevo.docstatus          = 0
@@ -354,21 +541,34 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                     nuevo.set("required_items", [])
                     for it in required_items:
                         nuevo.append("required_items", it)
+                    # ✅ FIX: flags para WOs especiales
+                    if es_wo_especial:
+                        nuevo.flags.ignore_validate = True
+                        nuevo.flags.ignore_mandatory = True
                     nuevo.insert(ignore_permissions=True)
+                    if es_wo_especial:
+                        nuevo.flags.ignore_validate = True
                     nuevo.submit()
                     print(f"WO {sap_id} (recreada desde cancelada)")
 
                 frappe.db.commit()
-                procesados += 1
+                # ✅ FIX: quitamos el procesados += 1 de aquí (está afuera)
             else:
                 dato_lista["custom_sap_wo_hash"] = hash_actual
+                # dato_lista["bom_no"] ya está asignado arriba — no hace falta reasignar
                 doc = frappe.get_doc({"doctype": doctype, **dato_lista})
+                if es_wo_especial:
+                    doc.flags.ignore_validate = True
+                    doc.flags.ignore_mandatory = True
+                    print(f"Creando WO {sap_id} sin BOM (bopotSpecial).")
                 doc.insert(ignore_permissions=True)
+                if es_wo_especial:
+                    doc.flags.ignore_validate = True   # persistir para submit
                 doc.submit()
                 frappe.db.commit()
-                print(f"WO {sap_id} (creado y enviado)")
+                print(f"WO {sap_id} -- ItemCode: {item_code_sap} (creado y enviado)")
 
-            procesados += 1
+            procesados += 1   # ✅ único punto de conteo, aplica a todas las ramas
 
         except Exception:
             try:
@@ -392,80 +592,3 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
 
 
 
-def _actualizar_wo_enviada(doc, dato_lista, required_items, hash_actual):
-    """
-    Actualiza una WO ya enviada (docstatus=1) sin crear una nueva.
-    Solo modifica lo que es seguro modificar. Lanza ValueError si no lo es.
-    """
-    nueva_qty     = dato_lista.get("qty")
-    produced_qty  = doc.produced_qty or 0
-
-    # 1) qty del header
-    if nueva_qty is not None and nueva_qty < produced_qty:
-        raise ValueError(
-            f"No se puede reducir qty a {nueva_qty}: "
-            f"ya hay {produced_qty} producidas en {doc.name}"
-        )
-
-    # 2) required_items: diff por item_code
-    nuevos = {it["item_code"]: it for it in required_items}
-
-    # 2.a) Recorrer las que ya están
-    for r in list(doc.required_items):
-        if r.item_code in nuevos:
-            nueva_req    = nuevos[r.item_code].get("required_qty", r.required_qty)
-            transferred  = r.transferred_qty or 0
-            consumed     = r.consumed_qty    or 0
-
-            if nueva_req < transferred:
-                raise ValueError(
-                    f"{r.item_code}: nueva required_qty {nueva_req} "
-                    f"< transferred_qty {transferred} en {doc.name}"
-                )
-            if nueva_req < consumed:
-                raise ValueError(
-                    f"{r.item_code}: nueva required_qty {nueva_req} "
-                    f"< consumed_qty {consumed} en {doc.name}"
-                )
-
-            r.required_qty = nueva_req
-            # Sobrescribir otros campos del mapping (warehouse, uom, stock_uom, etc.)
-            for k, v in nuevos[r.item_code].items():
-                if k in ("item_code", "required_qty"):
-                    continue
-                if hasattr(r, k):
-                    setattr(r, k, v)
-
-            del nuevos[r.item_code]
-        else:
-            # Ya no viene de SAP → intentar eliminarla
-            if (r.transferred_qty or 0) > 0 or (r.consumed_qty or 0) > 0:
-                raise ValueError(
-                    f"{r.item_code}: tiene movimientos "
-                    f"(transferred={r.transferred_qty}, consumed={r.consumed_qty}), "
-                    f"no se puede eliminar de {doc.name}"
-                )
-            doc.remove(r)
-
-    # 2.b) Agregar las nuevas
-    for it in nuevos.values():
-        doc.append("required_items", it)
-
-    # 3) Header: el resto de campos (fechas, almacenes, etc.)
-    for field, value in dato_lista.items():
-        if field in ("doctype", "required_items", "qty"):
-            continue
-        setattr(doc, field, value)
-
-    # 4) Activar el flag + persistir
-    if nueva_qty is not None:
-        doc.qty = nueva_qty
-    doc.update_planned_qty  = 1
-    doc.custom_sap_wo_hash  = hash_actual
-
-    doc.flags.ignore_permissions = True
-    # Por si 'qty' tuviera allow_on_submit=0 en tu instalación:
-    doc.flags.ignore_validate_update_after_submit = True
-
-    doc.save()
-    doc.reload()

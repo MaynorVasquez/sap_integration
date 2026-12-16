@@ -710,13 +710,13 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
         return "error"
 
     wo_doc = frappe.get_doc("Work Order", work_order)
-    if not wo_doc.bom_no:
-        _safe_log(
-            message=f"La Work Order {work_order} no tiene BOM asignado.",
-            title=f"Emisión {sap_id}: WO sin BOM",
-            sap_id=sap_id,
-        )
-        return "error"
+    # if not wo_doc.bom_no:
+    #     _safe_log(
+    #         message=f"La Work Order {work_order} no tiene BOM asignado.",
+    #         title=f"Emisión {sap_id}: WO sin BOM",
+    #         sap_id=sap_id,
+    #     )
+    #     return "error"
 
     items_stock_entry = []
     for linea in lineas_sap:
