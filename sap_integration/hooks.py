@@ -99,7 +99,7 @@ fixtures = [
                 "Sales Order-custom_comentarios",
                 "Sales Order Item-custom_linenum",
                 "Sales Order-custom_docduedate",
-                "Sales Order-custom_hora_sap",
+                "Sales Order-custom_doctime",
                 "Item-custom_ean",
                 "Item-custom_itemcode",
                 "Item-custom_registro_sanitario",
@@ -120,7 +120,7 @@ fixtures = [
                 "Sales Invoice-custom_docnum",
                 "Sales Invoice-custom_docentry",
                 "Sales Invoice-custom_comments",
-                "Sales Invoice-custom_hora_sap",
+                "Sales Invoice-custom_doctime",
                 "Sales Invoice Item-custom_linenum",
                 "Batch-custom_batchnum",
                 "Price List-custom_company",
@@ -129,7 +129,7 @@ fixtures = [
                 "Delivery Note-custom_docnum",
                 "Delivery Note-custom_docentry",
                 "Delivery Note-custom_comments",
-                "Delivery Note-custom_hora_sap",
+                "Delivery Note-custom_doctime",
                 "Delivery Note Item-custom_linenum",
                 "Work Order-custom_docnum",
                 "Work Order-custom_docentry",
@@ -146,60 +146,6 @@ fixtures = [
                 "Stock Entry Detail-custom_warehousecode",
             ]]
         ]
-    },
-    {
-        "dt": "Mapeo Almacenes SAP"
-    },
-    {
-        "dt": "Mapeo Articulo SAP"
-    },
-    {
-        "dt": "Mapeo Articulos Grupo SAP"
-    },
-    {
-        "dt": "Mapeo Categoria UOM"
-    },
-    {
-        "dt": "Mapeo Cliente"
-    },
-    {
-        "dt": "Mapeo Cliente Direcciones"
-    },
-    {
-        "dt": "Mapeo Clientes Grupo SAP"
-    },
-    {
-        "dt": "Mapeo Factura SAP"
-    },
-    {
-        "dt": "Mapeo Inventario SAP"
-    },
-    {
-        "dt": "Mapeo Lista De Precios SAP"
-    },
-    {
-        "dt": "Mapeo UOM"
-    },
-    {
-        "dt": "Mapeo UOM factores conversion SAP"
-    },
-    {
-        "dt": "Mapeo Vendedores SAP"
-    },
-    {
-        "dt": "Mapeo Orden De Venta SAP"
-    },
-    {
-        "dt": "Mapeo Precios Especiales SN SAP"
-    },
-    {
-        "dt": "Mapeo Numero de Catalogo Interno"
-    },
-    {
-        "dt": "Clientes validad SAP"
-    },
-    {
-        "dt": "Mapeo Nota de Entrega SAP"
     },
     {
         "dt": "Workspace",
