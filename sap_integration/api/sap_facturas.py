@@ -124,7 +124,7 @@ def construir_payload_sap(doc, mapeo):
             moneda_erp = doc.get("currency")
             valor = "QTZ" if moneda_erp == "GTQ" else moneda_erp
 
-        elif campo_erp in ["DocTime", "custom_hora_sap"]:
+        elif campo_erp in ["DocTime", "custom_doctime"]:
             valor = doc.get(campo_erp)
             if isinstance(valor, timedelta):
                 valor = str(valor).split(".")[0]   # '16:14:05'
