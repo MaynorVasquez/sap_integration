@@ -2,7 +2,7 @@ import frappe
 from frappe import _
 import json
 
-def logs_transactional(doctype, docnum, status, request, response, doctype_mapeo,doctype_target):
+def logs_transactional(doctype, docnum, status, request, response, doctype_mapeo, doctype_target, *, commit=True):
     log_name = docnum  # Usamos el ID de la factura como nombre del log
 
     # Asegurar que el request sea un string JSON si viene como dict
@@ -31,5 +31,6 @@ def logs_transactional(doctype, docnum, status, request, response, doctype_mapeo
         log_doc.doctype_target = doctype_target
         log_doc.insert(ignore_permissions=True)
     
-    frappe.db.commit()
+    if commit:
+        frappe.db.commit()
     return log_doc.name

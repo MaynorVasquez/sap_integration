@@ -183,6 +183,7 @@ def get_transferred_batches(work_order_name):
             "docstatus": 1,
         },
         fields=["name", "is_return"],
+        order_by="modified desc, name asc",
     )
     print(f"Se encontraron {len(entries)} transferencias para la orden de trabajo {work_order_name}.")
 

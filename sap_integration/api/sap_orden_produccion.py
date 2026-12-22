@@ -122,11 +122,12 @@ def _obtener_bom_activo(production_item, company):
     if bom:
         return bom[0]["name"]
 
-    # Fallback: cualquier BOM activo enviado
+    # Si no hay BOM por defecto, priorizar el BOM activo actualizado más recientemente.
     bom = frappe.get_all(
         "BOM",
         filters={"item": production_item, "company": company, "docstatus": 1, "is_active": 1},
         fields=["name"],
+        order_by="modified desc, name asc",
         limit=1,
     )
     return bom[0]["name"] if bom else None

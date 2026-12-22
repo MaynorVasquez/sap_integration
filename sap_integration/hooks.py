@@ -6,8 +6,17 @@ app_email = "informatica@yaesta.com.gt"
 app_license = "mit"
 
 
-override_doctype_class = {
-    "Sales Invoice" : "sap_integration.utils.validate_expired_date.CustomSalesInvoice"
+required_apps = ["erpnext"]
+
+app_home = "/desk/sap-integration"
+add_to_apps_screen = [
+    {"name": app_name, "title": app_title, "route": app_home, "logo": ""},
+]
+
+extend_doctype_class = {
+    "Sales Invoice": "sap_integration.utils.validate_expired_date.SAPSalesInvoiceMixin",
+    "Delivery Note": "sap_integration.overrides.delivery_note.SAPDeliveryNoteMixin",
+    "Stock Entry": "sap_integration.overrides.stock_entry.SAPStockEntryMixin",
 }
 
 scheduler_events = {
@@ -59,10 +68,6 @@ scheduler_events = {
             "sap_integration.api.sap_bom.sincronizar_bom_sap"
         ],
     }
-}
-
-override_doctype_class = {
-    "Delivery Note": "sap_integration.overrides.delivery_note.CustomDeliveryNote"
 }
 
 

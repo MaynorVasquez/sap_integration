@@ -674,6 +674,7 @@
  "owner": "Administrator",
  "parent_page": "",
  "public": 1,
+ "type": "Workspace",
  "quick_lists": [],
  "roles": [],
  "sequence_id": 24.0,

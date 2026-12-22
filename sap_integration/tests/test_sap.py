@@ -3,19 +3,38 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
+from erpnext.stock.doctype.delivery_note.delivery_note import DeliveryNote
+from erpnext.stock.doctype.stock_entry.stock_entry import StockEntry
+
 from sap_integration.api import (
     sap_auth,
     sap_facturas_erpnext,
     sap_notas_entregas_erpnext,
+    sap_orden_de_venta,
     sap_stock,
 )
+from sap_integration.overrides.delivery_note import SAPDeliveryNoteMixin
+from sap_integration.overrides.stock_entry import SAPStockEntryMixin
 from sap_integration.utils import procesar_empresa_individual as company_processor
-from sap_integration.utils.validate_expired_date import CustomSalesInvoice
 from sap_integration.utils.sync_safety import (
     calculate_stock_shortfall,
     is_cancelled_source_document,
     is_cancellation_document,
 )
+from sap_integration.utils.validate_expired_date import SAPSalesInvoiceMixin
+
+
+class CustomSalesInvoice(SAPSalesInvoiceMixin, SalesInvoice):
+    pass
+
+
+class CustomDeliveryNote(SAPDeliveryNoteMixin, DeliveryNote):
+    pass
+
+
+class CustomStockEntry(SAPStockEntryMixin, StockEntry):
+    pass
 
 
 class TestSyncSafety(unittest.TestCase):
@@ -43,7 +62,7 @@ class TestSyncSafety(unittest.TestCase):
             patch.object(sap_stock.frappe, "log_error"),
             self.assertRaises(RuntimeError),
         ):
-            sap_stock.get_stock_qty("ITEM-1", "WAREHOUSE-1", "BATCH-1")
+            sap_stock.get_stock_qty_batch("ITEM-1", "WAREHOUSE-1", "BATCH-1")
 
     def test_failed_sap_login_closes_session(self):
         session = Mock()
@@ -152,6 +171,65 @@ class TestSyncSafety(unittest.TestCase):
         self.assertIsNone(result)
         standard_validation.assert_not_called()
 
+    def test_submit_order_leaves_sap_reference_and_log_in_same_transaction(self):
+        order = sap_orden_de_venta.frappe._dict(
+            name="SO-TEST", company="TEST COMPANY", doctype="Sales Order",
+            customer="CUSTOMER-TEST", custom_docnum=None, flags={},
+        )
+        session = Mock(spec=sap_orden_de_venta.requests.Session)
+        session.post.return_value.status_code = 201
+        session.post.return_value.json.return_value = {"DocNum": 1, "DocEntry": 2}
+        db = Mock()
+        log = Mock()
+        log.name = order.name
+        with (
+            patch.object(sap_orden_de_venta.frappe, "session", SimpleNamespace(user="Administrator")),
+            patch.object(sap_orden_de_venta.frappe, "db", db),
+            patch.object(sap_orden_de_venta.frappe, "new_doc", return_value=log),
+            patch.object(sap_orden_de_venta.frappe, "msgprint"),
+            patch.object(sap_orden_de_venta, "url_endpoint_post", return_value="https://sap.example/Orders"),
+            patch.object(sap_orden_de_venta, "verificar_autorizacion", return_value=True),
+            patch.object(sap_orden_de_venta, "login_sap", return_value=session),
+            patch.object(sap_orden_de_venta, "mapping_blueprint1", return_value={"sap_fields": {}}),
+            patch.object(sap_orden_de_venta, "obtener_filtros_validacion_sap", return_value=(False, [])),
+            patch("builtins.print"),
+        ):
+            db.exists.return_value = False
+            sap_orden_de_venta.enviar_ov(order, "on_submit")
+
+        db.set_value.assert_called_once_with(
+            "Sales Order", order.name, {"custom_docnum": 1, "custom_docentry": 2},
+        )
+        self.assertEqual(log.docnum, order.name)
+        log.insert.assert_called_once_with(ignore_permissions=True)
+        db.commit.assert_not_called()
+        session.close.assert_called_once_with()
+
+    def test_sap_delivery_note_keeps_disabled_batch_validation(self):
+        note = object.__new__(CustomDeliveryNote)
+        with patch(
+            "erpnext.controllers.stock_controller.StockController.validate_batch_is_usable"
+        ) as validation:
+            note.flags = {"sap_delivery_note_sync": True}
+            note.validate_batch_is_usable(1, "BATCH-TEST", "2026-10-29", 1)
+            validation.assert_called_once_with(1, "BATCH-TEST", None, 1)
+
+            validation.reset_mock()
+            note.flags = {}
+            note.validate_batch_is_usable(1, "BATCH-TEST", "2026-10-29", 1)
+            validation.assert_called_once_with(1, "BATCH-TEST", "2026-10-29", 1)
+
+    def test_manufacturing_transfer_limit_applies_to_entries_without_sap_reference(self):
+        entry = object.__new__(CustomStockEntry)
+        with patch.object(StockEntry, "_validate_no_excess_transfer") as validation:
+            entry.custom_docentry = 17
+            entry._validate_no_excess_transfer()
+            validation.assert_not_called()
+
+            entry.custom_docentry = None
+            entry._validate_no_excess_transfer()
+            validation.assert_called_once_with()
+
     def test_incomplete_processing_does_not_advance_delta(self):
         session = Mock()
         response = Mock()
@@ -166,7 +244,7 @@ class TestSyncSafety(unittest.TestCase):
 
         with (
             patch.object(company_processor.frappe, "db", database),
-            patch.object(company_processor.frappe, "conf", {}),
+            patch.object(company_processor.frappe, "conf", {"sap_block_delta_on_error": True}),
             patch.object(company_processor.frappe, "log_error"),
             patch("builtins.print"),
             patch.object(

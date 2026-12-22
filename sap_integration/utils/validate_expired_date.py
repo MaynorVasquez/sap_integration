@@ -1,9 +1,7 @@
-# tu_app/overrides/sales_invoice_override.py
 import frappe
-from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from frappe.utils import getdate
 
-class CustomSalesInvoice(SalesInvoice):
+class SAPSalesInvoiceMixin:
     def validate_due_date(self):
         """Allow a past due date only for invoices imported from SAP.
 

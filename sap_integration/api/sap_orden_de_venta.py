@@ -14,7 +14,7 @@ import json
 from frappe.exceptions import ValidationError
 
 def enviar_ov(doc, method):
-    debug_messages = []
+    session = None
     try:
         # Ignorar documentos creados por la integración/API
         if doc.flags.get("sap_sales_order_sync"):
@@ -22,8 +22,7 @@ def enviar_ov(doc, method):
             return
         
         doctype_target = "Sales Order"
-        sales_order = frappe.get_doc(doctype_target, doc)
-        company = sales_order.company
+        company = doc.company
         doctype_mapeo = "Mapeo Orden De Venta SAP"
         doctype_logs = "SAP Logs Transactional Sales Order"
         
@@ -83,7 +82,6 @@ def enviar_ov(doc, method):
                     sap_docentry = existing[0].get("DocEntry")
                     frappe.msgprint(_("La orden ya existe en SAP con DocNum: {0}").format(sap_docnum))
                     frappe.db.set_value(doctype_target, doc.name, {"custom_docnum" : sap_docnum, "custom_docentry" : sap_docentry})
-                    frappe.db.commit()
                     return existing[0]  # Se detiene la ejecución, evita el POST duplicado
         else:
             print("Omitiendo validación: Cliente no configurado o campos de control vacíos.")
@@ -112,8 +110,10 @@ def enviar_ov(doc, method):
             respuesta = f"Factura enviada éxito, referencia SAP: {sap_docnum}"          
             if sap_docnum:
                 frappe.db.set_value("Sales Order", doc.name,  {"custom_docnum" : sap_docnum, "custom_docentry" : sap_docentry})
-                frappe.db.commit()
-            logs_transactional(doctype_logs, doc, "Success" , payload, respuesta, doctype_mapeo,doctype_target)
+            logs_transactional(
+                doctype_logs, doc.name, "Success", payload, respuesta,
+                doctype_mapeo, doctype_target, commit=False,
+            )
             return data
         else: 
             #logs_transactional(doctype_logs, doc,"Error" ,payload, response.text, doctype_mapeo,doctype_target)
@@ -124,6 +124,9 @@ def enviar_ov(doc, method):
     except Exception as e:
         #frappe.log_error(frappe.get_traceback(), "Excepción enviando SAP")
         frappe.throw(_("Error SAP: {0}").format(str(e)))
+    finally:
+        if session is not None:
+            session.close()
 
 def construir_payload_sap(doc, mapeo):
     payload = {

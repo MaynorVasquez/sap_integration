@@ -4,11 +4,13 @@ name: CI
 on:
   push:
     branches:
-      - develop
+      - version-16
   pull_request:
+    branches:
+      - version-16
 
 concurrency:
-  group: develop-sap_integration-${{ github.event.number }}
+  group: sap-integration-v16-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,7 +30,7 @@ jobs:
         ports:
           - 11000:6379
       mariadb:
-        image: mariadb:10.6
+        image: mariadb:11.8
         env:
           MYSQL_ROOT_PASSWORD: root
         ports:
@@ -37,23 +39,17 @@ jobs:
 
     steps:
       - name: Clone
-        uses: actions/checkout@v3
-
-      - name: Find tests
-        run: |
-          echo "Finding tests"
-          grep -rn "def test" > /dev/null
+        uses: actions/checkout@v4
 
       - name: Setup Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.14'
 
       - name: Setup Node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: 18
-          check-latest: true
+          node-version: 24
 
       - name: Cache pip
         uses: actions/cache@v4
@@ -63,6 +59,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pip-
             ${{ runner.os }}-
+
+      - name: Install Yarn
+        run: npm install -g yarn
 
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
@@ -77,22 +76,25 @@ jobs:
             ${{ runner.os }}-yarn-
 
       - name: Install MariaDB Client
-        run: sudo apt-get install mariadb-client-10.6
+        run: sudo apt-get install -y mariadb-client
 
       - name: Setup
         run: |
-          pip install frappe-bench
-          bench init --skip-redis-config-generation --skip-assets --python "$(which python)" ~/frappe-bench
+          python -m pip install --upgrade pip frappe-bench
+          bench init --frappe-branch version-16 --skip-assets --python "$(command -v python)" ~/frappe-bench
           mariadb --host 127.0.0.1 --port 3306 -u root -proot -e "SET GLOBAL character_set_server = 'utf8mb4'"
           mariadb --host 127.0.0.1 --port 3306 -u root -proot -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
 
       - name: Install
         working-directory: /home/runner/frappe-bench
         run: |
-          bench get-app sap_integration $GITHUB_WORKSPACE
-          bench setup requirements --dev
-          bench new-site --db-root-password root --admin-password admin test_site
-          bench --site test_site install-app sap_integration
+          bench set-config -g redis_cache redis://127.0.0.1:13000
+          bench set-config -g redis_queue redis://127.0.0.1:11000
+          bench get-app --branch version-16 --skip-assets erpnext https://github.com/frappe/erpnext
+          bench get-app --soft-link --skip-assets sap_integration "$GITHUB_WORKSPACE"
+          bench new-site --db-host 127.0.0.1 --db-port 3306 --db-root-password root --admin-password admin \
+            --install-app erpnext --install-app sap_integration test_site
+          bench --site test_site migrate
           bench build
         env:
           CI: 'Yes'

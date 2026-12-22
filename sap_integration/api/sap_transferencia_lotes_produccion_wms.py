@@ -4,7 +4,6 @@ import traceback
 from collections import defaultdict
 from frappe.utils import get_datetime, getdate, today, nowdate, add_days, flt
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
-from erpnext.stock.doctype.stock_entry.stock_entry import StockEntry
 from erpnext.manufacturing.doctype.bom.bom import get_bom_items_as_dict
 
 
@@ -57,16 +56,6 @@ def sincronizar_transferencia_lotes_produccion_wms(docname=None):
 # ---------------------------------------------------------------------------
 # Helpers generales
 # ---------------------------------------------------------------------------
-
-_original_validate_no_excess_transfer = StockEntry._validate_no_excess_transfer
-
-def _custom_validate_no_excess_transfer(self):
-    if getattr(self, "custom_docentry", None):
-        return
-    return _original_validate_no_excess_transfer(self)
-
-StockEntry._validate_no_excess_transfer = _custom_validate_no_excess_transfer
-
 
 def _resolver_item_erpnext(item_code_sap, company):
     if not item_code_sap:
