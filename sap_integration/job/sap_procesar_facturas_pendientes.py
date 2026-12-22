@@ -19,7 +19,7 @@ def procesar_facturas_pendientes():
                 "pos_profile": ["in", perfiles],
                 "docstatus": 1,
                 "is_return": 0, 
-                "custom_docnum": ["in", ["", None]],  # vacío o null
+                "custom_docnum": ["is", "not set"],
             },
             fields=["name"]
         )

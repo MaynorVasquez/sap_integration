@@ -51,11 +51,14 @@ jobs:
         with:
           node-version: 24
 
+      - name: Check JavaScript syntax
+        run: git ls-files -z '*.js' | xargs -0 -r -n 1 node --check
+
       - name: Cache pip
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml') }}
           restore-keys: |
             ${{ runner.os }}-pip-
             ${{ runner.os }}-
@@ -93,16 +96,15 @@ jobs:
           bench get-app --branch version-16 --skip-assets erpnext https://github.com/frappe/erpnext
           bench get-app --soft-link --skip-assets sap_integration "$GITHUB_WORKSPACE"
           bench new-site --db-host 127.0.0.1 --db-port 3306 --db-root-password root --admin-password admin \
-            --install-app erpnext --install-app sap_integration test_site
-          bench --site test_site migrate
-          bench build
+            --install-app erpnext --install-app sap_integration test-sap.localhost
+          bench --site test-sap.localhost migrate
         env:
           CI: 'Yes'
 
       - name: Run Tests
         working-directory: /home/runner/frappe-bench
         run: |
-          bench --site test_site set-config allow_tests true
-          bench --site test_site run-tests --app sap_integration
+          bench --site test-sap.localhost set-config allow_tests true
+          bench --site test-sap.localhost run-tests --app sap_integration
         env:
           TYPE: server

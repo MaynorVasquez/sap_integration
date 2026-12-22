@@ -1,14 +1,16 @@
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from erpnext.accounts.doctype.sales_invoice.sales_invoice import SalesInvoice
 from erpnext.stock.doctype.delivery_note.delivery_note import DeliveryNote
 from erpnext.stock.doctype.stock_entry.stock_entry import StockEntry
 
 from sap_integration.api import (
+    sap_articulos,
     sap_auth,
+    sap_consumo_materiales,
     sap_facturas_erpnext,
     sap_notas_entregas_erpnext,
     sap_orden_de_venta,
@@ -170,6 +172,54 @@ class TestSyncSafety(unittest.TestCase):
 
         self.assertIsNone(result)
         standard_validation.assert_not_called()
+
+    def test_order_for_unauthorized_user_does_not_require_sap_configuration(self):
+        frappe = sap_orden_de_venta.frappe
+        order = frappe._dict(doctype="Sales Order", flags={})
+        with (
+            patch.object(frappe, "session", SimpleNamespace(user="test@example.com")),
+            patch.object(sap_orden_de_venta, "verificar_autorizacion", return_value=False),
+            patch.object(sap_orden_de_venta, "url_endpoint_post") as get_url,
+            patch.object(sap_orden_de_venta, "login_sap") as login,
+        ):
+            sap_orden_de_venta.enviar_ov(order, "on_submit")
+
+        get_url.assert_not_called()
+        login.assert_not_called()
+
+    def test_manufacture_without_sap_reference_leaves_erpnext_consumption_alone(self):
+        frappe = sap_consumo_materiales.frappe
+        entry = SimpleNamespace(purpose="Manufacture", work_order="WO-NATIVE")
+        work_order = frappe._dict(qty=1)
+        with (
+            patch.object(frappe, "get_doc", return_value=work_order),
+            patch.object(sap_consumo_materiales, "get_transferred_batches") as get_transfers,
+        ):
+            sap_consumo_materiales.create_proportional_consumption_entry(entry, "on_submit")
+
+        get_transfers.assert_not_called()
+
+    def test_price_list_retry_uses_the_company_sap_identifier(self):
+        frappe = sap_articulos.frappe
+        filters = {"custom_pricelistno": 4, "custom_company": "COMPANY-TEST"}
+        sap_prices = {"InventoryUoMEntry": 1, "ItemPrices": [{"PriceList": 4, "Price": 24}]}
+        with (
+            patch.object(frappe, "db", Mock()),
+            patch.object(frappe, "get_value", side_effect=["Unit", None, "COMPANY-TEST - Retail"]) as get_value,
+            patch.object(sap_articulos, "sincronizar_lista_precio") as refresh,
+            patch.object(sap_articulos, "insertar_o_actualizar_item_price") as save_price,
+        ):
+            sap_articulos.sincronizar_articulo_precio("ITEM-1", sap_prices, "COMPANY-TEST")
+
+        self.assertEqual(get_value.call_args_list[1:], [
+            call("Price List", filters, "name"),
+            call("Price List", filters, "name"),
+        ])
+        refresh.assert_called_once_with()
+        save_price.assert_called_once_with({
+            "item_code": "ITEM-1", "price_list": "COMPANY-TEST - Retail", "price_list_rate": 24,
+            "uom": "Unit", "currency": "GTQ",
+        })
 
     def test_submit_order_leaves_sap_reference_and_log_in_same_transaction(self):
         order = sap_orden_de_venta.frappe._dict(

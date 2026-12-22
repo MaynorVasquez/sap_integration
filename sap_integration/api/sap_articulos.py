@@ -388,32 +388,14 @@ def sincronizar_articulo_precio(item_code, lista_mapeo, company):
                 if price_list_id == -1:
                     continue
 
-                price_list_name = frappe.get_value(
-                    "Price List",
-                    filters={
-                        "custom_pricelistno": price_list_id,
-                        "custom_company": company
-                    },
-                    fieldname="name"
-                )
-
+                price_list_filters = {"custom_pricelistno": price_list_id, "custom_company": company}
+                price_list_name = frappe.get_value("Price List", price_list_filters, "name")
                 if not price_list_name:
                     sincronizar_lista_precio()
-
-                    price_list = frappe.get_all(
-                        "Price List",
-                        filters={"custom_sap_pricelist": price_list_id},
-                        fields=["name"],
-                        limit=1
-                    )
-
-                    if not price_list:
-                        frappe.log_error(
-                            f"Lista de precios SAP {price_list_id} no encontrada"
-                        )
+                    price_list_name = frappe.get_value("Price List", price_list_filters, "name")
+                    if not price_list_name:
+                        frappe.log_error(f"Lista de precios SAP {price_list_id} no encontrada en {company}")
                         continue
-
-                    price_list_name = price_list[0].name
 
                 moneda = precio.get("Currency", "QTZ")
                 precio_base = precio.get("Price")

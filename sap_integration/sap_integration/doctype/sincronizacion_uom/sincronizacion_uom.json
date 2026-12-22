@@ -17,17 +17,20 @@
   {
    "fieldname": "sincronizacion",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "sincronizacion"
   },
   {
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_list_view": 1,
    "label": "Status",
    "options": "Exitoso\nSin cambios\nError"
   },
   {
    "fieldname": "total_records",
    "fieldtype": "Int",
+   "in_list_view": 1,
    "label": "Total de registros"
   },
   {

@@ -33,6 +33,7 @@
   {
    "fieldname": "transaction_type",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "transaction_type"
   },
   {
@@ -59,6 +60,7 @@
   {
    "fieldname": "item_code",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "item_code"
   },
   {
@@ -69,11 +71,13 @@
   {
    "fieldname": "batch",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "batch"
   },
   {
    "fieldname": "qty",
    "fieldtype": "Float",
+   "in_list_view": 1,
    "label": "qty"
   }
  ],

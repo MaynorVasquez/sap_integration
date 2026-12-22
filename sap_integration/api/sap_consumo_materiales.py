@@ -11,8 +11,8 @@ def create_proportional_consumption_entry(doc, method):
         return
 
     wo = frappe.get_doc("Work Order", doc.work_order)
-    baseentry = wo.custom_docentry
-    if not wo.qty:
+    baseentry = wo.get("custom_docentry")
+    if not baseentry or not flt(wo.qty):
         return
 
     # ------------------------------------------------------------------

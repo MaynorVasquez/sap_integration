@@ -16,9 +16,10 @@ from frappe.exceptions import ValidationError
 def enviar_ov(doc, method):
     session = None
     try:
-        # Ignorar documentos creados por la integración/API
-        if doc.flags.get("sap_sales_order_sync"):
-            print(f"Documento {doc.name} creado por integración SAP. No se enviará nuevamente a SAP.")
+        if doc.flags.get("sap_sales_order_sync") or doc.get("custom_docnum"):
+            return
+
+        if not verificar_autorizacion(frappe.session.user, doc.doctype):
             return
         
         doctype_target = "Sales Order"
@@ -27,29 +28,14 @@ def enviar_ov(doc, method):
         doctype_logs = "SAP Logs Transactional Sales Order"
         
 
-        url = url_endpoint_post(doctype_mapeo,company)
-
-        usuario_actual = frappe.session.user
-        doctype_actual = doc.doctype  # Ej: "Sales Order"
-
-        # Verificar autorización
-        if not verificar_autorizacion(usuario_actual, doctype_actual):
-            print(f"El usuario {usuario_actual} no enviara el documento a sap tipo  {doctype_actual}")
-            #frappe.msgprint(f"⚠ El usuario {usuario_actual} no está autorizado para sincronizar {doctype_actual} con SAP")
+        url = url_endpoint_post(doctype_mapeo, company, required=False)
+        if not url:
             return
         # 1. Login a SAP
         session = login_sap(company)
         if not session or not isinstance(session, requests.Session):
             print("La sesión SAP no se creó correctamente")
         print("✔ Autenticación exitosa")
-
-        # Si ya tiene referencia SAP no hacer nada
-        if doc.custom_docnum:
-            print(
-                f"La OV {doc.name} ya tiene DocNum SAP: "
-                f"{doc.custom_docnum}"
-            )
-            return
 
         # 2. Obtener el mapeo del blueprint
         mapeo = mapping_blueprint1(doctype_mapeo,"DocEntry","DocEntry")
@@ -64,7 +50,7 @@ def enviar_ov(doc, method):
         ejecutar_validacion = False
         ejecutar_validacion, filtros_dinamicos = obtener_filtros_validacion_sap(
             doc.customer, 
-            doctype_actual, 
+            doctype_target,
             doc
         )
         # Ejecutar la petición a SAP solo si pasó los criterios dinámicos
@@ -149,7 +135,7 @@ def construir_payload_sap(doc, mapeo):
             customer_code = doc.get("customer")
             if customer_code:
                 customer_doc = frappe.get_cached_doc("Customer", customer_code)
-                valor = customer_doc.get("custom_nit")
+                valor = customer_doc.get("custom_nit") or customer_doc.get("tax_id")
             else:
                 valor = None
 

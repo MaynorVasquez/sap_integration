@@ -15,21 +15,25 @@
   {
    "fieldname": "itemcode",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "C\u00f3digo"
   },
   {
    "fieldname": "whscode",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "Almacen"
   },
   {
    "fieldname": "quantity",
    "fieldtype": "Float",
+   "in_list_view": 1,
    "label": "Cantidad"
   },
   {
    "fieldname": "expdate",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "Fecha vencimiento"
   },
   {

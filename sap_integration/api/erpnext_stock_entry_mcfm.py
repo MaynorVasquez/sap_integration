@@ -65,7 +65,7 @@ def crear_consumo_desde_manufactura(doc, method=None):
     lot_map = defaultdict(lambda: defaultdict(lambda: {
         "Quantity": 0.0, "warehouse": None, "ExpiryDate": None,
     }))
-    for lote in wo.custom_listado_de_lotes:
+    for lote in wo.get("custom_listado_de_lotes") or []:
         d = lot_map[lote.itemcode][lote.batchnumber]
         d["Quantity"] += flt(lote.qtypicked)
         if lote.get("source_warehouse"):

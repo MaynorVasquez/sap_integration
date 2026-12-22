@@ -1,24 +1,17 @@
 import frappe
 from frappe import _
-from sap_integration.api.sap_auth import login_sap, get_credentials
 
-def url_endpoint_post(doctype_mapeo, company, docname=None):
+from sap_integration.api.sap_auth import get_credentials
 
-    config = frappe.get_doc(doctype_mapeo, docname)
 
-    endpoint = None
+def url_endpoint_post(doctype_mapeo, company, docname=None, *, required=True):
+    mapping = frappe.get_doc(doctype_mapeo, docname)
+    for row in mapping.company_detalle:
+        if row.company == company:
+            if not row.endpoint:
+                frappe.throw(_("Configura el endpoint SAP para {0} en {1}.").format(company, doctype_mapeo))
+            _, base_url, _ = get_credentials(company)
+            return f"{base_url.rstrip('/')}/{row.endpoint.lstrip('/')}"
 
-    for empresa in config.company_detalle:
-        if empresa.company == company:
-            endpoint = empresa.endpoint
-            break
-
-    if not endpoint:
-        frappe.log_error(f"No se encontró endpoint para la empresa {company}")
-        return None
-
-    creds, url, endpoint_login = get_credentials(company)
-
-    full_url = f"{url.rstrip('/')}/{endpoint.lstrip('/')}"
-
-    return full_url
+    if required:
+        frappe.throw(_("Agrega la compañía {0} al mapeo {1} para enviar datos a SAP.").format(company, doctype_mapeo))

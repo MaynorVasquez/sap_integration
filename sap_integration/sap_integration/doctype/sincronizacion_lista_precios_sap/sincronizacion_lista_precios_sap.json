@@ -43,6 +43,7 @@
   {
    "fieldname": "company",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "label": "Compa\u00f1ia",
    "options": "Company"
   }

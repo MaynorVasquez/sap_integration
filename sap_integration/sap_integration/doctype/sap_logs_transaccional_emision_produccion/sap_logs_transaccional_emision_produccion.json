@@ -18,6 +18,7 @@
   {
    "fieldname": "docnum",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "label": "N\u00famero de Emsion de producci\u00f3n",
    "options": "Stock Entry"
   },
@@ -25,6 +26,7 @@
    "fetch_from": "docnum.posting_date",
    "fieldname": "docdate",
    "fieldtype": "Date",
+   "in_list_view": 1,
    "label": "Fecha"
   },
   {
@@ -46,6 +48,7 @@
   {
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_list_view": 1,
    "label": "status",
    "options": "Success\nError"
   },

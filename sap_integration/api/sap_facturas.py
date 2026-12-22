@@ -79,8 +79,11 @@ def factura_deudores(docname):
             frappe.log_error(response.text, f"Factura de deudores: {docname}")
             
 
-    except Exception as e:
-        frappe.log_error(response.text, f"Factura de deudores: {docname}")
+    except Exception:
+        frappe.log_error(title=f"Factura de deudores: {docname}", message=frappe.get_traceback())
+    finally:
+        if session is not None:
+            session.close()
 
 
 
