@@ -1,0 +1,58 @@
+{
+ "actions": [],
+ "creation": "2026-12-02 16:16:50.544064",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "envio_automatico_sap",
+  "mapeo_emision_produccion",
+  "company_detalle"
+ ],
+ "fields": [
+  {
+   "fieldname": "mapeo_emision_produccion",
+   "fieldtype": "Table",
+   "label": "Mapeo emisi\u00f3n de producci\u00f3n",
+   "options": "Mapeo campos"
+  },
+  {
+   "fieldname": "company_detalle",
+   "fieldtype": "Table",
+   "label": "Compa\u00f1ias Autorizadas",
+   "options": "Campos empresas autorizadas"
+  },
+  {
+   "default": "0",
+   "description": "Si esta opci\u00f3n esta marcada, el sistema crea un payload que env\u00eda por api a SAP B1",
+   "fieldname": "envio_automatico_sap",
+   "fieldtype": "Check",
+   "label": "Env\u00edo Automatico a SAP"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-04 12:55:23.390459",
+ "modified_by": "Administrator",
+ "module": "Sap Integration",
+ "name": "Mapeo emision de produccion SAP",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

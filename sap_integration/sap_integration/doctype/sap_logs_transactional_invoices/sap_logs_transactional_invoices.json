@@ -42,7 +42,8 @@
    "fieldtype": "Select",
    "in_global_search": 1,
    "label": "Status",
-   "options": "Success\nError"
+   "options": "Success\nError",
+   "read_only": 1
   },
   {
    "fieldname": "request",
@@ -71,7 +72,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-05-03 12:45:59.859413",
+ "modified": "2026-05-22 11:05:52.321776",
  "modified_by": "Administrator",
  "module": "Sap Integration",
  "name": "SAP Logs Transactional Invoices",

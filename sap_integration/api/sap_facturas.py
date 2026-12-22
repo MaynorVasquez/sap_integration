@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from datetime import date
+from datetime import date, timedelta 
 from sap_integration.api.sap_auth import login_sap
 from sap_integration.api.blueprint import mapping_blueprint1
 from sap_integration.utils.url_endpoint_post import url_endpoint_post
@@ -35,8 +35,11 @@ def factura_deudores(docname):
             existing = check_resp.json().get("value", [])
             if existing:
                 sap_docnum = existing[0].get("DocNum")
+                sap_docentry = existing[0].get("DocEntry")
                 frappe.msgprint(f"Factura ya exite en SAP B1 con folio No. {sap_docnum}")
-                frappe.db.set_value(doctype_target, docname, "custom_docnum", sap_docnum)
+                frappe.db.set_value(doctype_target, docname, 
+                                    {"custom_docnum" : sap_docnum,
+                                     "custom_docentry" : sap_docentry})
                 frappe.db.commit()
                 return existing[0]  # No se envía POST nuevamente
 
@@ -60,11 +63,14 @@ def factura_deudores(docname):
         if response.status_code in (200, 201):
             data = response.json()
             sap_docnum = data.get("DocNum")
+            sap_docentry = data.get("DocEntry")
             print(f"Factura SAP: {sap_docnum}")
             frappe.msgprint(_(f"Factura enviada exitosamente a SAP {sap_docnum}"))
             respuesta = f"Factura enviada éxito, referencia SAP: {sap_docnum}"
             if sap_docnum:
-                frappe.db.set_value(doctype_target, docname, "custom_docnum", sap_docnum)
+                frappe.db.set_value(doctype_target, docname, 
+                                                    {"custom_docnum" : sap_docnum,
+                                                     "custom_docentry" : sap_docentry})
                 frappe.db.commit()
             logs_transactional(doctype_logs, docname, "Success" , payload, respuesta, doctype_mapeo,doctype_target)
             return data
@@ -118,6 +124,13 @@ def construir_payload_sap(doc, mapeo):
             moneda_erp = doc.get("currency")
             valor = "QTZ" if moneda_erp == "GTQ" else moneda_erp
 
+        elif campo_erp in ["DocTime", "custom_doctime"]:
+            valor = doc.get(campo_erp)
+            if isinstance(valor, timedelta):
+                valor = str(valor).split(".")[0]   # '16:14:05'
+            elif valor is not None:
+                valor = str(valor).split(".")[0]
+
         elif campo_erp in ["creation", "DocDueDate", "posting_date", "due_date"]:
             fecha = doc.get(campo_erp)
             valor = fecha.strftime("%Y-%m-%d") if fecha else None
@@ -136,15 +149,28 @@ def construir_payload_sap(doc, mapeo):
 
         elif campo_erp == "shipping_address_name":
             shiptocode = doc.get("shipping_address_name") or ""
-            if shiptocode.lower().endswith(("-envío", "-facturación", "-shipping", "-billing", "-Shipping")):
-                shiptocode = shiptocode.rsplit("-", 1)[0].strip()
 
             # Validación adicional para un cliente específico
             print(f"Verificando CardCode: {custom_cardcode}")
             if custom_cardcode == "C02683":
                 shiptocode = "Tienda B2"
 
-            valor = shiptocode
+            # Buscar directamente la dirección por cliente + ShipToCode
+            valor = frappe.db.get_value(
+                "Address",
+                {
+                    "custom_cardcode": custom_cardcode,
+                    "name": shiptocode
+                },
+                "address_title"
+            )
+
+            if not valor:
+                print(
+                    f"No se encontró dirección para "
+                    f"CardCode={custom_cardcode}, ShipToCode={shiptocode}"
+                )
+                valor = ""
 
         else:
             valor = doc.get(campo_erp)

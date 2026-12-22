@@ -1,7 +1,11 @@
 import frappe
 from frappe import _
+# import requests
 import json
 import traceback  # Importación añadida
+# from .logs import log_sincronizacion
+# from .blueprint import mapping_blueprint1, construir_url_sap
+# from .sap_auth import login_sap
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 
 @frappe.whitelist()

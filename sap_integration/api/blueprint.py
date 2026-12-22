@@ -1,55 +1,179 @@
 import frappe
 from frappe import _
-import json
+import traceback  # Importación añadida
+from collections import defaultdict
+from .sap_auth import get_credentials
 
-def log_sincronizacion(doctype, docname, company,status="Éxito", total=0, detalles=None, errores=None):
+
+def construir_url_sap(mapeo_lista: dict, empresa,endpoint, usa_paginacion=True, almacen = None, top: int = 20, skip: int = 0):
+    """
+    Construye la URL final a consumir desde SAP Service Layer usando el mapeo proporcionado.
+    """
+    if not mapeo_lista or "url" not in mapeo_lista:
+        raise ValueError("El mapeo no contiene una URL válida.")
+
     try:
-        if not docname:
-            docname = f"LOG-{frappe.utils.now()}"
+        creds, url, endpoint_login = get_credentials(empresa)
+        base_url = f"{url.rstrip('/')}/{endpoint.lstrip('/')}"
+        campos = mapeo_lista.get("sap_fields", {}).get("head", {})
+        filtros = mapeo_lista.get("filters", [])
+        print(f"filtros: {filtros}")
+        
+        params = []
 
-        if not doctype:
-            frappe.log_error("No se especificó doctype para log_sincronizacion")
-            return
+        if almacen:
+            filtros = [f"WhsCode eq '{almacen}'"]
 
-        if frappe.db.exists(doctype, docname):
-            doc = frappe.get_doc(doctype, docname)
-        else:
-            doc = frappe.new_doc(doctype)
-            doc.sincronizacion = docname
+        if filtros:
+            filtro_sap = construir_filtro(filtros)
+            params.append(f"$filter={filtro_sap}")
 
-        doc.status = status
-        doc.total_records = total
-        doc.company = company
+        if campos:
+            select_fields = ",".join(campos.values())
+            params.append(f"$select={select_fields}")
 
-        # Asegura que 'detalles' siempre sea un JSON válido
-        if isinstance(detalles, str):
-            detalles = {"mensaje": detalles}
-        elif detalles is None:
-            detalles = []
+        if usa_paginacion:
+            params.append(f"$top={top}")
+            params.append(f"$skip={skip}")
 
-        try:
-            doc.details = json.dumps(detalles, indent=2, ensure_ascii=False)
-            # Validación adicional para evitar errores en MySQL con json_valid()
-            json.loads(doc.details)
-        except Exception as json_error:
-            frappe.log_error(f"Detalles no es JSON válido: {json_error}")
-            doc.details = json.dumps({"error": "Formato inválido en detalles"})
-
-        doc.error_log = errores if errores else ""
-
-        doc.save(ignore_permissions=True)
-        frappe.db.commit()
+        url_final = f"{base_url}?" + "&".join(params)
+        return url_final
 
     except Exception as e:
-        frappe.log_error(f"Error en log_sincronizacion para {doctype} {docname}: {str(e)}")
+        frappe.log_error("Error en construcción de URL SAP", traceback.format_exc())
+        raise Exception(f"Error construyendo la URL SAP: {str(e)}")
+    
 
+def construir_filtro(lista_filtros):
+    if not lista_filtros:
+        return ""
 
+    grupos = defaultdict(list)
 
-def filter_sap_response_items(items, exclude_keys=None):
-    """Retorna una lista de ítems eliminando las claves especificadas."""
-    exclude_keys = exclude_keys or []
-    return [
-        {k: v for k, v in item.items() if k not in exclude_keys}
-        for item in items
-    ]
+    for filtro in lista_filtros:
+        partes = filtro.split(" eq ")
+        if len(partes) == 2:
+            campo = partes[0].strip()
+            valor = partes[1].strip()
+            grupos[campo].append(f"{campo} eq {valor}")
 
+    condiciones = []
+    for grupo in grupos.values():
+        if len(grupo) == 1:
+            condiciones.append(grupo[0])
+        else:
+            condiciones.append(f"({' or '.join(grupo)})")
+
+    return " and ".join(condiciones)
+
+def mapping_blueprint1(doctype, key_field_sap, key_field_erpnext):
+    """Obtiene el mapeo de campos desde un Doctype personalizado, organizando por niveles: head, DocumentLines y BatchNumbers."""
+    resultado = obtener_mapeo(
+        doctype_padre=doctype,
+        doctype_hijo="Mapeo campos",
+        campos_mapeo={
+            "campo_erp": "campo_erpnext",
+            "campo_externo": "campo_sap",
+            "tipo": "tipo",          # puede ser 'map', 'url' o 'filter'
+            "valor": "valor",        # usado para filtros y url
+            "nivel": "nivel"         # 'head', 'DocumentLines', 'BatchNumbers'
+        }
+    )
+
+    if not resultado or not resultado.get('success') or not resultado.get('data'):
+        frappe.throw("No se pudo obtener el mapeo de campos o la estructura es inválida.")
+
+    mapeo = {
+        "key_field": key_field_sap,
+        "erp_key_field": key_field_erpnext,
+        "sap_fields": {
+            "head": {},
+            "DocumentLines": {},
+            "BatchNumbers": {}
+        },
+        "defaults": {},
+        "url": None,
+        "filters": []
+    }
+
+    for item in resultado["data"]:
+        tipo = (item.get("tipo") or "").strip().lower()
+        campo_erp = (item.get("campo_erpnext") or "").strip()
+        campo_sap = (item.get("campo_sap") or "").strip()
+        valor = (item.get("valor") or "").strip()
+        nivel = (item.get("nivel") or "").strip()
+        #print(f"línea con valores: {tipo} | {campo_erp} | {campo_sap} | {nivel}")
+        if nivel not in ["head", "DocumentLines", "BatchNumbers","Numero","Texto"]:
+            nivel = "DocumentLines"
+
+        if tipo == "map":
+            if campo_erp and campo_sap:
+                if nivel not in mapeo["sap_fields"]:
+                    mapeo["sap_fields"][nivel] = {}
+                mapeo["sap_fields"][nivel][campo_erp] = campo_sap
+            continue
+
+        elif tipo == "url" and valor:
+            mapeo["url"] = valor
+
+        elif tipo == "filter" and campo_sap and valor:
+            valores = [v.strip() for v in valor.split(",") if v.strip()]
+            # Formatear valores según tipo
+            print(f"valor de nivel: {nivel}")
+            if nivel.strip().lower() == "numero":
+                valores_formateados = [v.replace("'", "") for v in valores]
+                print(f"nuevo valor {valores_formateados}")
+            else:
+                valores_formateados = [f"'{v}'" for v in valores]
+            if len(valores) > 1:
+                filtro = f"{campo_sap} in ({', '.join(valores_formateados)})"
+            else:
+                operador = valores_formateados[0]
+                filtro = f"{campo_sap} eq {operador}"
+            mapeo["filters"].append(filtro)
+
+    if not any(mapeo["sap_fields"].values()) and not mapeo["url"]:
+        frappe.throw("No se encontraron campos mapeados ni URL para consumir los datos.")
+
+    return mapeo
+
+def obtener_mapeo(doctype_padre, doctype_hijo, campos_mapeo):
+    try:
+        # Validación de existencia de Doctypes
+        if not frappe.db.exists("DocType", doctype_padre):
+            return {"success": False, "error": _(f"Doctype padre '{doctype_padre}' no existe")}
+
+        if not frappe.db.exists("DocType", doctype_hijo):
+            return {"success": False, "error": _(f"Doctype hijo '{doctype_hijo}' no existe")}
+
+        # Construcción dinámica de campos para la consulta
+        campos_select = [
+            f"parent AS documento_padre",
+            f"{campos_mapeo['campo_erp']} AS campo_erpnext",
+            f"{campos_mapeo['campo_externo']} AS campo_sap"
+        ]
+
+        # Campos opcionales
+        if "tipo" in campos_mapeo:
+            campos_select.append(f"{campos_mapeo['tipo']} AS tipo")
+        if "valor" in campos_mapeo:
+            campos_select.append(f"{campos_mapeo['valor']} AS valor")
+        if "nivel" in campos_mapeo:
+            campos_select.append(f"{campos_mapeo['nivel']} AS nivel")
+
+        # Consulta a la base de datos
+        registros = frappe.db.sql(f"""
+            SELECT {', '.join(campos_select)}
+            FROM `tab{doctype_hijo}`
+            WHERE parenttype = %s
+        """, doctype_padre, as_dict=True)
+
+        return {
+            "success": True,
+            "count": len(registros),
+            "data": registros
+        }
+
+    except Exception as e:
+        frappe.log_error(_("Error en obtener_mapeo"), f"Doctypes: {doctype_padre}/{doctype_hijo}\nError: {str(e)}")
+        return {"success": False, "error": str(e)}
