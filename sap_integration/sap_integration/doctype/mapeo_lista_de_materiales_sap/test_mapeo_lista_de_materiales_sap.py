@@ -2,8 +2,8 @@
 # See license.txt
 
 # import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 
 
-class TestMapeolistadematerialesSAP(FrappeTestCase):
+class TestMapeolistadematerialesSAP(IntegrationTestCase):
 	pass

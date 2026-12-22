@@ -8,9 +8,15 @@ app_license = "mit"
 
 required_apps = ["erpnext"]
 
-app_home = "/desk/sap-integration"
+app_home = "/desk/sap-integration/sap-integration"
 add_to_apps_screen = [
-    {"name": app_name, "title": app_title, "route": app_home, "logo": ""},
+    {
+        "name": app_name,
+        "title": app_title,
+        "route": app_home,
+        "logo": "",
+        "has_permission": "sap_integration.permissions.has_app_permission",
+    },
 ]
 
 extend_doctype_class = {
