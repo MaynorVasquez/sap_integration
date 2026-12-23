@@ -54,6 +54,10 @@ scheduler_events = {
         "*/20 * * * *": [
             "sap_integration.api.sap_emision_produccion_erpnext.sincronizar_emision_produccion"
         ],
+        #job que se actualiza a cada 60 minutos para buscar entradas de compras
+        "*/60 * * * *": [
+            "sap_integration.api.sap_entrada_compras_erpnext.sincronizar_recibo_compra"
+        ],
         #job que se actualiza a las 00:00 todos los días para sincronizar el BOM de SAP a ERPNext
         "0 0 * * *": [
             "sap_integration.api.sap_bom.sincronizar_bom_sap"
