@@ -5,6 +5,7 @@ import traceback
 from frappe.utils import get_datetime, getdate, today, nowdate, add_days,flt
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 from sap_integration.api.sap_auth import get_credentials, login_sap
+from sap_integration.utils.uom import resolver_factor_conversion
 
 
 #=============================================
@@ -85,17 +86,26 @@ def _resolver_item_uom(uom_code, company):
                 )
     return uom_erpnext
 
-def _resolver_item_factor_conversion(uom_erpnext):
-    if not uom_erpnext:
-        return
-    factor_conversion = frappe.get_value(
-                    "UOM Conversion Factor",
-                    filters={
-                        "from_uom": uom_erpnext,
-                    },
-                    fieldname="value"
-                )
-    return factor_conversion
+def _resolver_item_factor_conversion(uom_erpnext, stock_uom):
+    """
+    Devuelve el factor para convertir `uom_erpnext` -> `stock_uom`.
+    - Si son la misma UOM, factor = 1.
+    - Si no hay conversión configurada, factor = 1 (evita restar de más).
+    """
+    if not uom_erpnext or not stock_uom:
+        return 1
+    if uom_erpnext == stock_uom:
+        return 1
+
+    factor = frappe.get_value(
+        "UOM Conversion Factor",
+        filters={
+            "from_uom": uom_erpnext,
+            "to_uom":   stock_uom,   # ← FILTRO QUE FALTABA
+        },
+        fieldname="value",
+    )
+    return flt(factor) if factor else 1
 
 
 def _resolver_almacen_erpnext(warehouse_sap, company):
@@ -398,6 +408,305 @@ def obtener_o_crear_batch(item_code, expiry_date=None, custom_batchnum=None):
     return batch_doc.name
 
 
+# =========================================================================
+# Devolución de producción (retorno de componentes)
+# =========================================================================
+
+def _obtener_work_order_de_lineas(lineas_sap, company):
+    """Extrae el BaseEntry (PO de SAP) y devuelve la WO de ERPNext."""
+    base_entry = None
+    for linea in lineas_sap:
+        if linea.get("BaseType") == 202 or linea.get("TreeType") == "iProductionTree":
+            base_entry = linea.get("BaseEntry")
+            break
+    if not base_entry:
+        return None
+    return _get_work_order(base_entry, company)
+
+
+def _es_devolucion_produccion(lineas_sap, company, work_order):
+    """
+    True si el documento SAP es una DEVOLUCIÓN de producción.
+
+    SAP envía cantidades en positivo tanto para recepciones de producto
+    terminado como para devoluciones de componentes. La única diferencia
+    observable es el ItemCode:
+
+      - Recepción de producción → contiene el ItemCode del producto terminado.
+      - Devolución de producción → SOLO contiene materias primas / componentes.
+
+    Regla: si NINGUNA línea corresponde al producto terminado de la WO,
+    asumimos devolución.
+    """
+    if not work_order:
+        return False
+
+    wo_production_item      = frappe.db.get_value("Work Order", work_order, "production_item")
+    wo_production_item_code = frappe.db.get_value("Item", wo_production_item, "custom_itemcode")
+
+    for linea in lineas_sap:
+        item_sap = linea.get("ItemCode")
+        item_erp = _resolver_item_erpnext(item_sap, company)
+
+        if item_erp == wo_production_item:
+            return False
+        if item_sap and wo_production_item_code and item_sap == wo_production_item_code:
+            return False
+
+    return True
+
+
+
+# ---------------------------------------------------------------------------
+# Prceso para devoluciones especiales desde SAP
+# ---------------------------------------------------------------------------
+
+def _procesar_entrada_devolucion(lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                                 doctype, company, sap_id, work_order):
+    """
+    Procesa una devolución de producción (retorno de componentes al almacén).
+
+    Estrategia:
+      1. Crea un Stock Entry con tipo 'Return of Production' (Material Receipt).
+      2. Los ítems entran (t_warehouse) al almacén indicado por SAP.
+      3. Asigna Serial and Batch Bundle como Inward.
+      4. Submit del Stock Entry.
+      5. Actualiza consumed_qty en los required_items de la WO para reflejar
+         que esas cantidades ya NO están consumidas.
+    """
+    if not work_order:
+        _safe_log(
+            f"No existe Work Order para devolución {sap_id}",
+            f"Devolución {sap_id}: sin Work Order", sap_id=sap_id
+        )
+        return "error"
+
+    items_stock_entry = []
+    lineas_para_wo    = []   # (item_code, qty en stock_uom)
+
+    for linea in lineas_sap:
+        item_sap          = linea.get("ItemCode")
+        uom_sap           = linea.get("UoMEntry")
+        item_erp          = _resolver_item_erpnext(item_sap, company)
+        almacen_erp       = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
+        uom_erpnext       = _resolver_item_uom(uom_sap, company)
+        stock_uom         = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext, stock_uom)
+        qty_linea         = float(linea.get("Quantity", 0) or 0)
+
+        if not item_erp or not almacen_erp:
+            _safe_log(
+                f"Línea {item_sap}: ítem o almacén sin resolver "
+                f"(item={item_erp}, almacén={almacen_erp})",
+                f"Devolución {sap_id}: línea inválida", sap_id=sap_id
+            )
+            continue
+
+        # --- Mapeo personalizado de campos de línea ---
+        item_row = {}
+        for erp_field, sap_field in campos_lineas.items():
+            valor = linea.get(sap_field)
+            if valor is not None:
+                item_row[erp_field] = _coerce_sap_value(valor, erp_field)
+
+        has_batch = frappe.db.get_value("Item", item_erp, "has_batch_no")
+
+        item_row.update({
+            "item_code":         item_erp,
+            "qty":               qty_linea,
+            "uom":               uom_erpnext,
+            "stock_uom":         stock_uom,
+            "conversion_factor": factor_conversion,
+            "t_warehouse":       almacen_erp,   # Material Receipt → solo t_warehouse
+        })
+
+        if has_batch:
+            item_row["_has_batch"]  = True
+            item_row["_batch_data"] = linea.get("BatchNumbers") or []
+
+        items_stock_entry.append(item_row)
+
+        lineas_para_wo.append({
+            "item_code":      item_erp,
+            "qty_stock_uom":  qty_linea * factor_conversion,
+        })
+
+    if not items_stock_entry:
+        _safe_log("No se generó ninguna fila válida para la devolución.",
+                  f"Devolución {sap_id}: sin ítems válidos", sap_id=sap_id)
+        return "error"
+
+    # --- Evitar duplicados ---
+    existente = frappe.db.get_value(
+        doctype,
+        filters={"custom_docentry": sap_id, "company": company, "docstatus": 1},
+        fieldname="name",
+    )
+    if existente:
+        print(f"SE Return of Production {sap_id} ya existe ({existente}). Se omite.")
+        return "omitido"
+
+    dato_lista = _mapear_cabecera(lista_mapeo, campos_head)
+    dato_lista.update({
+        "doctype":           doctype,
+        "company":           company,
+        "stock_entry_type":  "Return of Production",
+        "work_order":        work_order,
+        "items":             items_stock_entry,
+    })
+
+    doc = frappe.get_doc(dato_lista)
+    doc.flags.ignore_permissions = True
+    doc.insert()
+
+    # Material Receipt → todos los bundles son Inward
+    _asignar_bundles_material_receipt(doc, items_stock_entry, company, sap_id)
+
+    doc.reload()
+    doc.flags.ignore_permissions = True
+    doc.submit()
+    frappe.db.commit()
+
+    # --- Actualizar consumo en la WO (fuera de la transacción del SE) ---
+    _actualizar_consumo_work_order(work_order, lineas_para_wo, sap_id)
+
+    print(f"SE Return of Production {sap_id} creado y enviado. WO {work_order} actualizada.")
+    return "procesado"
+
+
+def _actualizar_consumo_work_order(work_order, lineas_para_wo, sap_id):
+    """
+    Resta las cantidades devueltas del consumed_qty de los required_items
+    de la WO.
+
+    Cambios clave respecto a la versión anterior:
+      - Se usa row.db_update() en lugar de frappe.db.set_value(row.name),
+        para evitar que un row.name vacío/duplicado pise filas equivocadas.
+      - Se distribuye la devolución entre todas las filas que compartan
+        item_code (respetando el consumed_qty de cada una), evitando doble
+        resta cuando el BOM tiene el mismo componente en varias filas.
+      - Se registra log detallado de cada fila tocada para diagnóstico.
+    """
+    try:
+        wo_doc = frappe.get_doc("Work Order", work_order)
+
+        # 1. Agrupar devoluciones por item_code
+        devoluciones = {}
+        for linea in lineas_para_wo:
+            ic = linea["item_code"]
+            devoluciones[ic] = devoluciones.get(ic, 0) + flt(linea["qty_stock_uom"])
+
+        # 2. Agrupar filas de required_items por item_code
+        filas_por_item = {}
+        for row in wo_doc.required_items:
+            filas_por_item.setdefault(row.item_code, []).append(row)
+            print(f"[DIAG] idx={row.idx} name='{row.name}' "
+                f"item={row.item_code} consumed={row.consumed_qty}")
+
+        # 3. Aplicar devolución distribuyendo entre filas del mismo item_code
+        log_detalle       = []
+        total_actualizados = 0
+
+        for item_code, qty_dev in devoluciones.items():
+            filas = filas_por_item.get(item_code, [])
+            if not filas:
+                _safe_log(
+                    f"Item {item_code} devuelto pero no existe en required_items "
+                    f"de WO {work_order}",
+                    f"Devolución {sap_id}: item no en WO", sap_id=sap_id
+                )
+                continue
+
+            pendiente = flt(qty_dev)
+
+            for row in filas:
+                if pendiente <= 0:
+                    break
+                if not row.name:
+                    ...
+                    continue
+
+                consumido_actual = flt(row.consumed_qty)
+                if consumido_actual <= 0:
+                    log_detalle.append(
+                        f"  - {item_code} (row {row.idx}/{row.name}): "
+                        f"consumed=0, se omite"
+                    )
+                    continue
+
+                # --- Salvaguarda: devolución > consumed sugiere factor erróneo ---
+                if pendiente > consumido_actual * 1.001:
+                    _safe_log(
+                        f"Item {item_code} (WO {work_order}): devolución pendiente="
+                        f"{pendiente} excede consumed actual={consumido_actual}. "
+                        f"Posible conversión de UOM incorrecta. Se clampea a consumed "
+                        f"pero revisar UOM Conversion Factor "
+                        f"(from_uom , to_uom=stock_uom del item).",
+                        f"Devolución {sap_id}: posible factor UOM erróneo",
+                        sap_id=sap_id
+                    )
+
+                a_restar    = min(consumido_actual, pendiente)
+                nuevo_valor = consumido_actual - a_restar
+
+                # Actualizar en memoria + BD usando el propio row
+                row.consumed_qty = nuevo_valor
+                row.db_update()
+
+                pendiente        -= a_restar
+                total_actualizados += 1
+
+                log_detalle.append(
+                    f"  - {item_code} (row {row.idx}/{row.name}): "
+                    f"{consumido_actual} -> {nuevo_valor} (restado {a_restar})"
+                )
+
+            if pendiente > 0:
+                _safe_log(
+                    f"Item {item_code}: sobró devolución de {pendiente} sin aplicar "
+                    f"(WO {work_order} no tenía suficiente consumed_qty)",
+                    f"Devolución {sap_id}: devolución excedente", sap_id=sap_id
+                )
+
+        if total_actualizados:
+            frappe.db.commit()
+            print(f"WO {work_order}: {total_actualizados} línea(s) actualizadas "
+                  f"tras devolución {sap_id}:")
+            for l in log_detalle:
+                print(l)
+
+            # Justo al final de _actualizar_consumo_work_order, después del commit:
+            wo_check = frappe.get_doc("Work Order", work_order)
+            print(f"[DIAG] Post-commit consumed_qty WO {work_order}:")
+            for row in wo_check.required_items:
+                print(f"  idx={row.idx} name={row.name} item={row.item_code} "
+                    f"consumed={row.consumed_qty}")
+
+            # --- Verificación post-actualización ---
+            # Releer de BD y comparar; si algo no persistió, se loguea
+            for item_code in devoluciones:
+                for row in filas_por_item.get(item_code, []):
+                    if not row.name:
+                        continue
+                    valor_bd = frappe.db.get_value(
+                        "Work Order Item", row.name, "consumed_qty"
+                    )
+                    if flt(valor_bd) != flt(row.consumed_qty):
+                        _safe_log(
+                            f"Discrepancia post-actualización row {row.name} "
+                            f"(item {item_code}): esperado={row.consumed_qty} "
+                            f"real={valor_bd}",
+                            f"Devolución {sap_id}: valor no persistió",
+                            sap_id=sap_id
+                        )
+
+    except Exception:
+        _safe_log(
+            f"Error actualizando consumo WO {work_order}:\n{traceback.format_exc()}",
+            f"Devolución {sap_id}: error actualizar WO", sap_id=sap_id
+        )
+        frappe.db.rollback()
+
 # ---------------------------------------------------------------------------
 # Proceso secundario, Ingreso de producción
 # ---------------------------------------------------------------------------
@@ -435,9 +744,9 @@ def _procesar_entrada_produccion(lista_mapeo, lineas_sap, campos_head, campos_li
         uom_sap     = linea.get("UoMEntry")
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
-        uom_erpnext = _resolver_item_uom(uom_sap, company)
-        factor_conversion = _resolver_item_factor_conversion(uom_erpnext) or 1
-        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        uom_erpnext       = _resolver_item_uom(uom_sap, company)
+        stock_uom         = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext, stock_uom)
         qty_linea   = float(linea.get("Quantity", 0) or 0)
 
         es_finished_item = False
@@ -562,9 +871,9 @@ def _procesar_entrada_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas
         uom_sap     = linea.get("UoMEntry")
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
-        uom_erpnext = _resolver_item_uom(uom_sap, company)
-        factor_conversion = _resolver_item_factor_conversion(uom_erpnext) or 1
-        stock_uom = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        uom_erpnext       = _resolver_item_uom(uom_sap, company)
+        stock_uom         = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext, stock_uom)
         qty_linea   = float(linea.get("Quantity", 0) or 0)
 
         print(f"Codigo encontrado: {item_erp} --- UOM: {uom_erpnext}")
@@ -670,6 +979,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 filters={
                     "company": company,
                     "custom_docentry" : sap_id,
+                    "docstatus": 1
                 },
                 fieldname="name"
             )
@@ -701,10 +1011,18 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
 
             # 3. Dispatcher por tipo de entrada
             if _es_entrada_produccion(lineas_sap):
-                resultado = _procesar_entrada_produccion(
-                    lista_mapeo, lineas_sap, campos_head, campos_lineas,
-                    doctype, company, sap_id,
-                )
+                work_order = _obtener_work_order_de_lineas(lineas_sap, company)
+
+                if work_order and _es_devolucion_produccion(lineas_sap, company, work_order):
+                    resultado = _procesar_entrada_devolucion(
+                        lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                        doctype, company, sap_id, work_order,
+                    )
+                else:
+                    resultado = _procesar_entrada_produccion(
+                        lista_mapeo, lineas_sap, campos_head, campos_lineas,
+                        doctype, company, sap_id,
+                    )
             else:
                 resultado = _procesar_entrada_ajuste(
                     lista_mapeo, lineas_sap, campos_head, campos_lineas,

@@ -144,6 +144,8 @@ fixtures = [
                 "Stock Entry Detail-custom_baseentry",
                 "Stock Entry Detail-custom_basetype",
                 "Stock Entry Detail-custom_warehousecode",
+                "Purchase Taxes and Charges Template-custom_taxcode",
+                "Sales Taxes and Charges Template-custom_taxcode",
             ]]
         ]
     },
