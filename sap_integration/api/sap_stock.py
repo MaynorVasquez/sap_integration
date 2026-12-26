@@ -3,6 +3,7 @@ from frappe import _
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 from frappe.utils import nowdate, getdate, today, add_days, flt, now_datetime
 from erpnext.stock.doctype.batch.batch import get_batch_qty
+from collections import defaultdict
 
 import uuid
 import logging
