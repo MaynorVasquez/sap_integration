@@ -1,5 +1,40 @@
 import frappe
-from frappe.utils import getdate, today, nowdate, add_days
+from frappe.utils import getdate, today, nowdate, add_days, flt
+from erpnext.stock.doctype.batch.batch import get_batch_qty
+
+
+
+#================================================================================
+#Funcion nativa de ERPNEXT para consultar el Stock por lotes.
+#
+#================================================================================
+def get_stock_qty_batch(item_code, warehouse, batch_no):
+    """
+    Stock neto real de un lote vía API nativa de ERPNext.
+    - Usa get_batch_qty con for_stock_levels=True → lee SLE internamente
+    - Es exactamente la cantidad que ERPNext validará al submit
+    - Cero riesgo de divergencia por dirección de SABB, cancelaciones, etc.
+
+    Retorna float. Nunca lanza por stock inexistente (devuelve 0.0).
+    """
+    try:
+        qty = get_batch_qty(
+            batch_no=batch_no,
+            warehouse=warehouse,
+            item_code=item_code,
+            for_stock_levels=True,
+        )
+        return flt(qty or 0)
+    except Exception:
+        # Si el batch no existe o hay un dato raro, tratamos como 0
+        # y logueamos para diagnóstico (no rompemos la sincronización).
+        frappe.log_error(
+            message=frappe.get_traceback(),
+            title=f"get_stock_qty_batch falló: {item_code} / {batch_no} / {warehouse}",
+        )
+        return 0.0
+
+
 
 def obtener_o_crear_batch(item_code, expiry_date=None, custom_batchnum=None):
     """

@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 from frappe.utils import nowdate, getdate, today, add_days, flt, now_datetime
+from erpnext.stock.doctype.batch.batch import get_batch_qty
 
 import uuid
 import logging
@@ -344,18 +345,21 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
             _log(run_id, f"Creando SE tipo=In n={len(items_in)}",
                  title_suffix="PAGE_SE_IN")
             total_in = _crear_por_grupos(items_in, "In", debug_messages, run_id)
-        if items_out:
-            _log(run_id, f"Creando SE tipo=Out n={len(items_out)}",
-                 title_suffix="PAGE_SE_OUT")
-            total_out = _crear_por_grupos(items_out, "Out", debug_messages, run_id)
 
-        if total_in or total_out:
-            frappe.db.commit()
-            _log(run_id, f"COMMIT OK total_in={total_in} total_out={total_out}",
-                 title_suffix="PAGE_COMMIT")
-        else:
-            _log(run_id, "Sin SE que crear / nada cambió.",
-                 title_suffix="PAGE_NO_SE")
+        if items_out:
+            # ⚠ Ajustar salidas al stock real ANTES de crear el SE Out.
+            #    Se ejecuta DESPUÉS del SE In, así ya contempla lo que acaba
+            #    de entrar en esta misma corrida.
+            items_out = _ajustar_salidas_a_stock_real(
+                items_out, debug_messages, run_id
+            )
+            if items_out:
+                _log(run_id, f"Creando SE tipo=Out n={len(items_out)}",
+                     title_suffix="PAGE_SE_OUT")
+                total_out = _crear_por_grupos(items_out, "Out", debug_messages, run_id)
+            else:
+                _log(run_id, "Todas las salidas omitidas por falta de stock real.",
+                     title_suffix="PAGE_SE_OUT_EMPTY")
 
     except Exception as e:
         _log(
@@ -583,16 +587,30 @@ def _limpiar_huerfanos(vistos_en_sap, items_out, debug_messages, run_id=None):
 
 
 def get_stock_qty_batch(item_code, warehouse, batch_no):
-    result = frappe.db.sql("""
-        SELECT SUM(T1.qty) AS qty
-        FROM `tabSerial and Batch Bundle` T0
-        JOIN `tabSerial and Batch Entry` T1 ON T1.parent = T0.name
-        WHERE T0.item_code = %s
-          AND T0.warehouse = %s
-          AND T1.batch_no = %s
-          AND T0.docstatus = 1
-    """, (item_code, warehouse, batch_no), as_dict=True)
-    return flt(result[0].qty) if result and result[0].qty is not None else 0.0
+    """
+    Stock neto real de un lote vía API nativa de ERPNext.
+    - Usa get_batch_qty con for_stock_levels=True → lee SLE internamente
+    - Es exactamente la cantidad que ERPNext validará al submit
+    - Cero riesgo de divergencia por dirección de SABB, cancelaciones, etc.
+
+    Retorna float. Nunca lanza por stock inexistente (devuelve 0.0).
+    """
+    try:
+        qty = get_batch_qty(
+            batch_no=batch_no,
+            warehouse=warehouse,
+            item_code=item_code,
+            for_stock_levels=True,
+        )
+        return flt(qty or 0)
+    except Exception:
+        # Si el batch no existe o hay un dato raro, tratamos como 0
+        # y logueamos para diagnóstico (no rompemos la sincronización).
+        frappe.log_error(
+            message=frappe.get_traceback(),
+            title=f"get_stock_qty_batch falló: {item_code} / {batch_no} / {warehouse}",
+        )
+        return 0.0
 
 
 def get_stock_qty_no_batch(item_code, warehouse):
@@ -602,6 +620,163 @@ def get_stock_qty_no_batch(item_code, warehouse):
         "actual_qty",
     )
     return flt(qty) if qty is not None else 0.0
+
+
+def _get_batch_stock_map(keys):
+    """
+    keys: list of (item_code, warehouse, batch_no) tuples.
+    Devuelve dict {(item_code, warehouse, batch_no): qty_neta_SLE}.
+    Una sola query agrupada → eficiente para cientos de items.
+    """
+    if not keys:
+        return {}
+    items_set   = list({k[0] for k in keys})
+    wh_set      = list({k[1] for k in keys})
+    batch_set   = list({k[2] for k in keys})
+
+    ph_i = ", ".join(["%s"] * len(items_set))
+    ph_w = ", ".join(["%s"] * len(wh_set))
+    ph_b = ", ".join(["%s"] * len(batch_set))
+
+    rows = frappe.db.sql(f"""
+        SELECT item_code, warehouse, batch_no, SUM(actual_qty) AS qty
+        FROM `tabStock Ledger Entry`
+        WHERE is_cancelled = 0
+          AND item_code IN ({ph_i})
+          AND warehouse IN ({ph_w})
+          AND batch_no IN ({ph_b})
+        GROUP BY item_code, warehouse, batch_no
+    """, tuple(items_set + wh_set + batch_set), as_dict=True)
+
+    return {
+        (r.item_code, r.warehouse, r.batch_no): flt(r.qty or 0)
+        for r in rows
+    }
+
+
+def _get_nobatch_stock_map(keys):
+    """
+    keys: list of (item_code, warehouse) tuples.
+    Devuelve dict {(item_code, warehouse): qty_neta_Bin}.
+    """
+    if not keys:
+        return {}
+    items_set = list({k[0] for k in keys})
+    wh_set    = list({k[1] for k in keys})
+
+    ph_i = ", ".join(["%s"] * len(items_set))
+    ph_w = ", ".join(["%s"] * len(wh_set))
+
+    rows = frappe.db.sql(f"""
+        SELECT item_code, warehouse, actual_qty AS qty
+        FROM `tabBin`
+        WHERE item_code IN ({ph_i})
+          AND warehouse IN ({ph_w})
+    """, tuple(items_set + wh_set), as_dict=True)
+
+    return {(r.item_code, r.warehouse): flt(r.qty or 0) for r in rows}
+
+
+def _ajustar_salidas_a_stock_real(items_out, debug_messages, run_id):
+    """
+    Antes de crear el SE Out, ajusta cantidades al stock real disponible.
+
+    Estrategia:
+      1. Agrupar por (item_code, batch_no, warehouse) — mismo key que
+         ERPNext usa al validar submit.
+      2. Query net stock real (SLE para batch, Bin para no-batch).
+      3. Si stock_real <= 0 → omitir grupo entero.
+      4. Si suma_deseada > stock_real → recortar proporcionalmente.
+      5. Si suma_deseada <= stock_real → dejar tal cual.
+
+    Garantiza que ningún SE Out exceda el stock real, evitando
+    NegativeStockError.
+    """
+    if not items_out:
+        return items_out
+
+    grupos = defaultdict(list)
+    for item in items_out:
+        key = (item["item_code"], item.get("batch_no"), item["warehouse"])
+        grupos[key].append(item)
+
+    # Precargar stock real en 2 queries agrupadas (no N queries)
+    batch_keys = [
+        (item_code, warehouse, batch_no)
+        for (item_code, batch_no, warehouse) in grupos.keys()
+        if batch_no
+    ]
+    nobatch_keys = [
+        (item_code, warehouse)
+        for (item_code, batch_no, warehouse) in grupos.keys()
+        if not batch_no
+    ]
+
+    stock_batch   = _get_batch_stock_map(batch_keys)
+    stock_nobatch = _get_nobatch_stock_map(nobatch_keys)
+
+    resultado = []
+    ajustados = 0
+    omitidos  = 0
+
+    for (item_code, batch_no, warehouse), items in grupos.items():
+        qty_deseada = sum(flt(i["qty"]) for i in items)
+
+        if batch_no:
+            stock_real = stock_batch.get((item_code, warehouse, batch_no), 0.0)
+        else:
+            stock_real = stock_nobatch.get((item_code, warehouse), 0.0)
+
+        if stock_real <= 0:
+            omitidos += 1
+            msg = (
+                f"⚠ Omitida salida {item_code} | lote={batch_no or 'N/A'} | "
+                f"wh={warehouse} | stock_real={stock_real} ≤ 0 | "
+                f"deseada={qty_deseada}"
+            )
+            debug_messages.append(msg)
+            _log(run_id, msg, title_suffix="SALIDA_OMITIDA")
+            continue
+
+        if qty_deseada <= stock_real:
+            resultado.extend(items)
+            continue
+
+        # Recortar proporcionalmente
+        factor = stock_real / qty_deseada
+        ajustados += 1
+        msg = (
+            f"⚠ Ajustada salida {item_code} | lote={batch_no or 'N/A'} | "
+            f"wh={warehouse} | deseada={qty_deseada} → real={stock_real} "
+            f"(factor={factor:.4f})"
+        )
+        debug_messages.append(msg)
+        _log(run_id, msg, title_suffix="SALIDA_AJUSTADA")
+
+        qty_asignada = 0.0
+        for i, item in enumerate(items):
+            if i == len(items) - 1:
+                nueva_qty = flt(stock_real - qty_asignada, 6)
+            else:
+                nueva_qty = flt(flt(item["qty"]) * factor, 6)
+
+            if nueva_qty < 1e-6:
+                continue
+
+            item_ajustado = item.copy()
+            item_ajustado["qty"] = nueva_qty
+            resultado.append(item_ajustado)
+            qty_asignada += nueva_qty
+
+    if ajustados or omitidos:
+        _log(
+            run_id,
+            f"AJUSTE SALIDAS: {ajustados} ajustada(s), {omitidos} omitida(s) "
+            f"de {len(grupos)} grupo(s).",
+            title_suffix="SALIDA_RESUMEN",
+        )
+
+    return resultado
 
 
 # =============================================================================
