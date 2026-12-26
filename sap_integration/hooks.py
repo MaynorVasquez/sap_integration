@@ -148,6 +148,10 @@ fixtures = [
                 "Stock Entry Detail-custom_baseentry",
                 "Stock Entry Detail-custom_basetype",
                 "Stock Entry Detail-custom_warehousecode",
+                "Purchase Receipt-custom_docobjectcode",
+                "Purchase Receipt-custom_docentry",
+                "Purchase Receipt-custom_docnum",
+                "Purchase Receipt Item-custom_linenum",
                 "Purchase Taxes and Charges Template-custom_taxcode",
                 "Sales Taxes and Charges Template-custom_taxcode",
             ]]

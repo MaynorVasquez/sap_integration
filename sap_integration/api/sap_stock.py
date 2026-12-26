@@ -1,12 +1,131 @@
 import frappe
 from frappe import _
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
-from frappe.utils import nowdate, getdate, today, add_days, flt
+from frappe.utils import nowdate, getdate, today, add_days, flt, now_datetime
 
+import uuid
+import logging
+import traceback
+
+
+# =============================================================================
+#  CONFIGURACIÓN DE LOGGING
+# =============================================================================
+_LOG_PREFIX = "SYNC STOCK"
+
+# Consola (bench execute / bench console): siempre por default
+_CONSOLE_LOG = True
+
+# Archivo físico en sites/<site>/logs/sync_stock_debug.log
+# (apagado por default; actívalo si algún día necesitas persistir)
+_WRITE_FILE_LOG = False
+
+# Niveles que van a frappe Error Log (visible en la UI)
+#   ("error",)         → solo errores reales (RECOMENDADO)
+#   ("error", "warn")  → errores + warnings
+#   ()                 → NADA a Error Log (solo consola)
+_ERROR_LOG_LEVELS = ("error",)
+
+# ⚠ La limpieza de lotes huérfanos POR PÁGINA puede ser peligrosa si los
+# ítems de un almacén se reparten entre varias páginas. Solo actívala si
+# sincronizas por almacén completo o si es un paso aparte.
+ENABLE_ORPHAN_CLEANUP = True
+
+# Separar Stock Entries en homogéneos: uno para items con lote y otro para
+# items sin lote. Evita problemas de validación en ERPNext v15 al mezclar
+# use_serial_batch_fields=1 y =0.
+SEPARATE_SE_BY_BATCH = True
+
+
+# =============================================================================
+#  LOGGERS
+# =============================================================================
+_file_logger = None
+
+
+def _get_file_logger():
+    """Logger a archivo (solo si _WRITE_FILE_LOG=True)."""
+    global _file_logger
+    if _file_logger is not None:
+        return _file_logger
+    try:
+        logger = logging.getLogger("sync_stock_file")
+        if logger.handlers:
+            _file_logger = logger
+            return logger
+        log_path = frappe.get_site_path("logs", "sync_stock_debug.log")
+        handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
+        )
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        _file_logger = logger
+        return logger
+    except Exception:
+        return None
+
+
+def _new_run_id(company=None):
+    ts = now_datetime().strftime("%Y%m%d-%H%M%S")
+    rnd = uuid.uuid4().hex[:6]
+    comp = (company or "NA")[:12].replace(" ", "_")
+    return f"{ts}-{comp}-{rnd}"
+
+
+def _log(run_id, msg, title_suffix="DEBUG", level="info"):
+    """
+    Logging por niveles:
+      - info   → consola (+ archivo si _WRITE_FILE_LOG)
+      - warn   → igual que info (pero puedes incluirlo en _ERROR_LOG_LEVELS)
+      - error  → consola + frappe.log_error() (visible en UI)
+
+    NO guarda info/warn en Error Log → no satura la tabla.
+    """
+    full = f"[{run_id}] {msg}"
+
+    if _CONSOLE_LOG:
+        try:
+            print(full)
+        except Exception:
+            pass
+
+    if _WRITE_FILE_LOG:
+        lg = _get_file_logger()
+        if lg:
+            try:
+                lg.info(full)
+            except Exception:
+                pass
+
+    if level in _ERROR_LOG_LEVELS:
+        try:
+            frappe.log_error(
+                message=full[:60000],
+                title=f"{_LOG_PREFIX} {title_suffix} [{run_id}]"[:140],
+            )
+        except Exception:
+            pass
+
+
+# =============================================================================
+#  ENTRY POINT
+# =============================================================================
 
 @frappe.whitelist()
 def sincronizar_lista_stock(docname=None, doctype_logs=None, almacen=None):
-    # (sin cambios — esta parte está correcta)
+    run_id = _new_run_id("GLOBAL")
+
+    # Nota: si se invoca sin args (botón / scheduler), el docname y el filtro
+    # de almacén se resuelven internamente en procesar_empresa_individual.
+    _log(
+        run_id,
+        f"START sincronizar_lista_stock "
+        f"(docname={docname!r}, almacen={almacen!r}, doctype_logs={doctype_logs!r}) "
+        f"→ mapeo/filtro se resuelven internamente",
+        title_suffix="START",
+    )
+
     if not doctype_logs:
         doctype_logs = "Sincronizacion Inventario SAP"
     usa_paginacion = True
@@ -15,6 +134,7 @@ def sincronizar_lista_stock(docname=None, doctype_logs=None, almacen=None):
     key_erpnext = "custom_itemcode"
     key_sap = "ItemCode"
     sap_whscode = None
+
     config = frappe.get_doc(doctype_mapeo, docname)
     resultados = []
     empresas_a_procesar = []
@@ -22,6 +142,11 @@ def sincronizar_lista_stock(docname=None, doctype_logs=None, almacen=None):
     if almacen:
         sap_whscode = frappe.db.get_value("Warehouse", almacen, "custom_warehousecode")
         company = frappe.db.get_value("Warehouse", almacen, "company")
+        _log(
+            run_id,
+            f"Filtro por almacén={almacen} whscode={sap_whscode} company={company}",
+            title_suffix="ALMACEN",
+        )
         for empresa in config.company_detalle:
             if empresa.company == company:
                 empresas_a_procesar.append(empresa)
@@ -29,47 +154,106 @@ def sincronizar_lista_stock(docname=None, doctype_logs=None, almacen=None):
     else:
         empresas_a_procesar = config.company_detalle
 
-    for empresa in empresas_a_procesar:
-        resultado = procesar_empresa_individual(
-            config, empresa, docname, procesar_datos, doctype_logs,
-            doctype_target, doctype_mapeo, key_sap, key_erpnext,
-            usa_paginacion, sap_whscode
-        )
-        resultados.append({
-            "company": empresa.company,
-            "endpoint": empresa.endpoint,
-            "resultado": resultado,
-        })
+    _log(
+        run_id,
+        f"Empresas a procesar: {[e.company for e in empresas_a_procesar]}",
+        title_suffix="EMPRESAS",
+    )
 
+    for empresa in empresas_a_procesar:
+        try:
+            resultado = procesar_empresa_individual(
+                config, empresa, docname, procesar_datos, doctype_logs,
+                doctype_target, doctype_mapeo, key_sap, key_erpnext,
+                usa_paginacion, sap_whscode,
+            )
+            resultados.append({
+                "company": empresa.company,
+                "endpoint": empresa.endpoint,
+                "resultado": resultado,
+            })
+            _log(
+                run_id,
+                f"Empresa {empresa.company} → {resultado}",
+                title_suffix="RESULTADO",
+            )
+        except Exception as e:
+            _log(
+                run_id,
+                f"Empresa {empresa.company} FALLÓ: {e}\n{traceback.format_exc()}",
+                title_suffix="EMPRESA_FAIL",
+                level="error",
+            )
+            resultados.append({
+                "company": empresa.company,
+                "endpoint": empresa.endpoint,
+                "resultado": {"error": str(e)},
+            })
+
+    _log(
+        run_id,
+        f"END sincronizar_lista_stock resultados={len(resultados)}",
+        title_suffix="END",
+    )
     return resultados
 
 
-# =========================================================================
-#  PROCESO PRINCIPAL
-# =========================================================================
+# =============================================================================
+#  PROCESO PRINCIPAL (por página / por empresa)
+# =============================================================================
+
+SKIP = "__SKIP__"
+
 
 def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages):
     """
     Conciliación SAP vs ERPNext.
     - Soporta items con lote (has_batch_no=1) y sin lote (has_batch_no=0).
-    - Genera como máximo 2 Stock Entry por corrida: 1 In + 1 Out.
-    - `mapeo_lista` y `doctype` se conservan por compatibilidad de firma
-      con `procesar_empresa_individual` pero no se usan aquí.
+    - Omite registros inválidos sin cancelar toda la página.
+    - Genera hasta 2 SE por tipo (batch / no-batch) → hasta 4 SE por corrida.
+    - `mapeo_lista` y `doctype` se conservan por compatibilidad de firma.
     """
-    items_in, items_out = [], []
-    processing_errors = 0
-    claves_unicas = set()
-    vistos_en_sap = set()   # (item_code, batch_o_None, warehouse)
+    run_id = _new_run_id(company)
+    start_idx = len(debug_messages)
 
-    for registro_sap in registros_sap:
+    def _dump(tag):
+        """Vuelca los mensajes nuevos en consola (info, no Error Log)."""
+        new = debug_messages[start_idx:]
+        if new:
+            _log(
+                run_id,
+                f"===== {tag} =====\n" + "\n".join(str(m) for m in new),
+                title_suffix=tag,
+            )
+
+    _log(
+        run_id,
+        f"START procesar_datos company={company} registros_sap={len(registros_sap)}",
+        title_suffix="PAGE_START",
+    )
+
+    if not registros_sap:
+        _log(run_id, "registros_sap vacío. Nada que procesar.",
+             title_suffix="PAGE_EMPTY")
+        return {"processed": 0, "failed": 0, "complete": True}
+
+    items_in, items_out = [], []
+    skip_errors = 0
+    exception_errors = 0
+    claves_unicas = set()
+    vistos_en_sap = set()
+    skip_reasons = {}
+
+    for idx, registro_sap in enumerate(registros_sap):
         try:
-            data = _preparar_registro(registro_sap, company, debug_messages)
-            if data is None:
-                processing_errors += 1
+            data = _preparar_registro(registro_sap, company, debug_messages, run_id)
+            item_code, batch, warehouse, diferencia, rate, has_batch, seen_key = data
+
+            if item_code == SKIP:
+                skip_errors += 1
+                skip_reasons[batch] = skip_reasons.get(batch, 0) + 1
                 continue
 
-            # data: (item_code, batch, warehouse, diferencia, rate, has_batch, seen_key)
-            item_code, batch, warehouse, diferencia, rate, has_batch, seen_key = data
             vistos_en_sap.add(seen_key)
 
             if abs(diferencia) < 0.000001:
@@ -104,52 +288,104 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 )
 
         except Exception as e:
-            processing_errors += 1
-            frappe.log_error(frappe.get_traceback(), "Error procesar_datos")
-            debug_messages.append(f"✗ Error procesando: {e} | Registro: {registro_sap}")
+            exception_errors += 1
+            _log(
+                run_id,
+                f"EXC procesando registro idx={idx}: {e}\n{traceback.format_exc()}\n"
+                f"registro={registro_sap}",
+                title_suffix="PAGE_EXCEPTION",
+                level="error",
+            )
+            debug_messages.append(f"✗ Error procesando idx={idx}: {e}")
 
-    if processing_errors:
+    _log(
+        run_id,
+        f"COUNTS registros={len(registros_sap)} items_in={len(items_in)} "
+        f"items_out={len(items_out)} vistos={len(vistos_en_sap)} "
+        f"unicas={len(claves_unicas)} skips={skip_errors} "
+        f"exceptions={exception_errors} skip_reasons={skip_reasons}",
+        title_suffix="PAGE_COUNTS",
+    )
+
+    if skip_errors or exception_errors:
         debug_messages.append(
-            f"❌ Conciliación cancelada: {processing_errors} registro(s) inválido(s)."
+            f"⚠ {skip_errors} skip(s) + {exception_errors} exception(s) omitidos; "
+            f"se continúa con los válidos."
         )
-        return {"processed": 0, "failed": processing_errors, "complete": False}
 
-    # Limpieza de lotes huérfanos (solo los que SÍ tienen lote)
-    try:
-        _limpiar_lotes_huerfanos(vistos_en_sap, items_out, debug_messages)
-    except Exception as e:
-        debug_messages.append(f"⚠ Error limpieza lotes: {e}")
-        frappe.log_error(frappe.get_traceback(), "Error limpieza lotes huérfanos")
-        return {"processed": 0, "failed": 1, "complete": False}
+    _dump("PAGE_PREPARED")
 
-    # Un solo SE por tipo. Si Out falla tras In, rollback total.
+    # ---------------------------------------------------------------
+    #  Limpieza de lotes huérfanos (opcional)
+    # ---------------------------------------------------------------
+    if ENABLE_ORPHAN_CLEANUP:
+        try:
+            _limpiar_huerfanos(vistos_en_sap, items_out, debug_messages, run_id)
+            _dump("PAGE_ORPHAN_CLEANUP")
+        except Exception as e:
+            _log(
+                run_id,
+                f"ORPHAN FAIL: {e}\n{traceback.format_exc()}",
+                title_suffix="PAGE_ORPHAN_FAIL",
+                level="error",
+            )
+            debug_messages.append(f"⚠ Error limpieza lotes: {e}")
+            return {"processed": 0, "failed": 1, "complete": False}
+    else:
+        _log(run_id, "Orphan cleanup DESHABILITADO (flag=False)",
+             title_suffix="PAGE_ORPHAN_SKIP")
+
+    # ---------------------------------------------------------------
+    #  Crear Stock Entries
+    # ---------------------------------------------------------------
+    total_in = total_out = 0
     try:
         if items_in:
-            crear_stock_entry_multiple(items_in, tipo="In", debug_messages=debug_messages)
+            _log(run_id, f"Creando SE tipo=In n={len(items_in)}",
+                 title_suffix="PAGE_SE_IN")
+            total_in = _crear_por_grupos(items_in, "In", debug_messages, run_id)
         if items_out:
-            crear_stock_entry_multiple(items_out, tipo="Out", debug_messages=debug_messages)
-        if items_in or items_out:
+            _log(run_id, f"Creando SE tipo=Out n={len(items_out)}",
+                 title_suffix="PAGE_SE_OUT")
+            total_out = _crear_por_grupos(items_out, "Out", debug_messages, run_id)
+
+        if total_in or total_out:
             frappe.db.commit()
-    except Exception:
+            _log(run_id, f"COMMIT OK total_in={total_in} total_out={total_out}",
+                 title_suffix="PAGE_COMMIT")
+        else:
+            _log(run_id, "Sin SE que crear / nada cambió.",
+                 title_suffix="PAGE_NO_SE")
+
+    except Exception as e:
+        _log(
+            run_id,
+            f"SE FAIL → rollback: {e}\n{traceback.format_exc()}",
+            title_suffix="PAGE_SE_FAIL",
+            level="error",
+        )
         frappe.db.rollback()
+        _dump("PAGE_SE_FAIL_DEBUG")
         raise
 
+    _dump("PAGE_FINAL")
+
     return {
-        "processed": len(items_in) + len(items_out),
-        "failed": 0,
+        "processed": total_in + total_out,
+        "failed": skip_errors + exception_errors,
         "complete": True,
     }
 
 
-# =========================================================================
+# =============================================================================
 #  HELPERS
-# =========================================================================
+# =============================================================================
 
-def _preparar_registro(registro_sap, company, debug_messages):
+def _preparar_registro(registro_sap, company, debug_messages, run_id=None):
     """
     Valida y prepara un registro SAP.
-    Retorna tupla (item_code, batch, warehouse, diferencia, rate, has_batch, seen_key)
-    o None si hay error.
+    Retorna (item_code, batch, warehouse, diferencia, rate, has_batch, seen_key)
+    o (SKIP, motivo, None, 0, 0, False, None) si debe omitirse.
     """
     codigo_sap = registro_sap.get("ItemCode")
 
@@ -162,13 +398,15 @@ def _preparar_registro(registro_sap, company, debug_messages):
     """, (codigo_sap, company), as_dict=True)
 
     if not item_data:
-        debug_messages.append(f"❌ Omitido: código SAP {codigo_sap} no existe en ERPNext.")
-        return None
+        debug_messages.append(
+            f"❌ Omitido: código SAP {codigo_sap} no existe en ERPNext (company={company})."
+        )
+        return (SKIP, f"ITEM_NO_EXISTE:{codigo_sap}", None, 0, 0, False, None)
 
     item = item_data[0]
-    item_code    = item["name"]
-    has_batch    = bool(item["has_batch_no"])
-    is_disabled  = bool(item["disabled"])
+    item_code = item["name"]
+    has_batch = bool(item["has_batch_no"])
+    is_disabled = bool(item["disabled"])
 
     whs_code = registro_sap.get("WhsCode")
     warehouse = frappe.get_value(
@@ -177,19 +415,20 @@ def _preparar_registro(registro_sap, company, debug_messages):
         fieldname="name",
     )
     if not warehouse:
-        debug_messages.append(f"❌ Almacén no encontrado: WhsCode={whs_code} company={company}")
-        return None
+        debug_messages.append(
+            f"❌ Almacén no encontrado: WhsCode={whs_code} company={company}"
+        )
+        return (SKIP, f"WH_NO_EXISTE:{whs_code}", None, 0, 0, False, None)
 
     raw_batch = (registro_sap.get("BatchNum") or "").strip()
     batch = f"{item_code}-{raw_batch}" if raw_batch else None
 
-    # El flag has_batch_no del ERP manda sobre lo que diga SAP
     if has_batch and not batch:
         debug_messages.append(
-            f"❌ {item_code} requiere lote pero SAP no envió BatchNum. "
-            f"Se cancela para evitar Stock Entry inconsistente."
+            f"❌ {item_code} requiere lote pero SAP no envió BatchNum. Se omite."
         )
-        return None
+        return (SKIP, f"BATCH_FALTANTE:{item_code}", None, 0, 0, False, None)
+
     if not has_batch and batch:
         debug_messages.append(
             f"⚠ {item_code} no maneja lote en ERPNext; se ignora BatchNum={raw_batch} de SAP."
@@ -198,8 +437,6 @@ def _preparar_registro(registro_sap, company, debug_messages):
 
     seen_key = (item_code, batch, warehouse)
 
-    # Item deshabilitado: SÍ se registra como visto (para no limpiarlo como huérfano)
-    # pero no se sincroniza cantidad.
     if is_disabled:
         debug_messages.append(f"🚫 Omitido: {item_code} ({codigo_sap}) deshabilitado.")
         return (item_code, batch, warehouse, 0, 0, has_batch, seen_key)
@@ -214,7 +451,6 @@ def _preparar_registro(registro_sap, company, debug_messages):
             f"⚠ Lote vencido {batch or item_code}. Fecha ajustada a {fecha_exp}."
         )
 
-    # Fuente de verdad según tipo de item
     if batch:
         cantidad_erp = get_stock_qty_batch(item_code, warehouse, batch)
     else:
@@ -228,25 +464,34 @@ def _preparar_registro(registro_sap, company, debug_messages):
         f"SAP: {cantidad_sap} | ERP: {cantidad_erp} | Dif: {diferencia}"
     )
 
-    # Crear/actualizar lote (aunque diferencia sea 0 para mantener fecha)
     if batch:
-        _upsert_batch(item_code, batch, fecha_exp, raw_batch, debug_messages)
+        _upsert_batch(item_code, batch, fecha_exp, raw_batch, debug_messages, run_id)
 
     return (item_code, batch, warehouse, diferencia, valuation_rate, has_batch, seen_key)
 
 
-def _upsert_batch(item_code, batch_id, expiry_date, custom_batchnum, debug_messages):
+def _upsert_batch(item_code, batch_id, expiry_date, custom_batchnum,
+                  debug_messages, run_id=None):
     lote = frappe.get_value("Batch", {"batch_id": batch_id, "item": item_code}, "name")
     if not lote:
-        lote_doc = frappe.new_doc("Batch")
-        lote_doc.batch_id = batch_id
-        lote_doc.item = item_code
-        lote_doc.expiry_date = expiry_date
-        lote_doc.custom_batchnum = custom_batchnum
-        lote_doc.flags.ignore_validate = True
-        lote_doc.flags.ignore_mandatory = True
-        lote_doc.insert(ignore_permissions=True)
-        debug_messages.append(f"✔ Lote creado: {batch_id}")
+        try:
+            lote_doc = frappe.new_doc("Batch")
+            lote_doc.batch_id = batch_id
+            lote_doc.item = item_code
+            lote_doc.expiry_date = expiry_date
+            lote_doc.custom_batchnum = custom_batchnum
+            lote_doc.flags.ignore_validate = True
+            lote_doc.flags.ignore_mandatory = True
+            lote_doc.insert(ignore_permissions=True)
+            debug_messages.append(f"✔ Lote creado: {batch_id}")
+        except Exception as e:
+            debug_messages.append(f"⚠ No se pudo crear lote {batch_id}: {e}")
+            _log(
+                run_id or "NA",
+                f"Batch create FAIL {batch_id}: {e}\n{traceback.format_exc()}",
+                title_suffix="BATCH_CREATE_FAIL",
+                level="warn",   # no va a Error Log por default, sí a consola
+            )
     else:
         try:
             frappe.db.set_value("Batch", lote, {
@@ -257,16 +502,21 @@ def _upsert_batch(item_code, batch_id, expiry_date, custom_batchnum, debug_messa
             debug_messages.append(f"⚠ No se pudo actualizar lote {batch_id}: {e}")
 
 
-def _limpiar_lotes_huerfanos(vistos_en_sap, items_out, debug_messages):
+def _limpiar_huerfanos(vistos_en_sap, items_out, debug_messages, run_id=None):
     """
-    Da de baja lotes que existen en ERPNext pero ya no vinieron en la respuesta SAP.
-    Solo aplica a items con lote (SABB con batch_no no nulo).
+    Da de baja stock en ERPNext que ya no existe en SAP:
+      - Items con lote (SABB con batch_no)
+      - Items sin lote (Bin) — solo items cuyo has_batch_no=0
+    Restringe a los almacenes tocados en esta sincronización.
     """
     warehouses_lista = list({w for _, _, w in vistos_en_sap})
     if not warehouses_lista:
+        debug_messages.append("⚠ Limpieza huérfanos: sin warehouses en vistos_en_sap.")
         return
 
     placeholders = ", ".join(["%s"] * len(warehouses_lista))
+
+    # ---- 1) Items con lote (SABB) ----
     lotes_erp = frappe.db.sql(f"""
         SELECT T0.item_code, T1.batch_no, T0.warehouse, SUM(T1.qty) AS qty
         FROM `tabSerial and Batch Bundle` T0
@@ -279,9 +529,11 @@ def _limpiar_lotes_huerfanos(vistos_en_sap, items_out, debug_messages):
         HAVING SUM(T1.qty) > 0
     """, tuple(warehouses_lista), as_dict=True)
 
+    huerfanos_batch = 0
     for row in lotes_erp:
         clave_erp = (row.item_code, row.batch_no, row.warehouse)
         if clave_erp not in vistos_en_sap:
+            huerfanos_batch += 1
             items_out.append({
                 "item_code": row.item_code,
                 "qty": row.qty,
@@ -291,12 +543,46 @@ def _limpiar_lotes_huerfanos(vistos_en_sap, items_out, debug_messages):
                 "batch_no": row.batch_no,
             })
             debug_messages.append(
-                f"🗑️ Limpieza: {row.item_code} lote {row.batch_no} qty {row.qty} no está en SAP."
+                f"🗑️ [lote] {row.item_code} | Lote {row.batch_no} | "
+                f"Qty {row.qty} | {row.warehouse} no está en SAP."
             )
+
+    # ---- 2) Items sin lote (Bin) ----
+    # Solo items cuyo has_batch_no=0 (los que manejan lote se limpian por SABB)
+    bins_erp = frappe.db.sql(f"""
+        SELECT B.item_code, B.warehouse, B.actual_qty AS qty
+        FROM `tabBin` B
+        INNER JOIN `tabItem` I ON I.name = B.item_code
+        WHERE B.warehouse IN ({placeholders})
+          AND B.actual_qty > 0
+          AND IFNULL(I.has_batch_no, 0) = 0
+    """, tuple(warehouses_lista), as_dict=True)
+
+    huerfanos_nobatch = 0
+    for row in bins_erp:
+        clave_erp = (row.item_code, None, row.warehouse)
+        if clave_erp not in vistos_en_sap:
+            huerfanos_nobatch += 1
+            items_out.append({
+                "item_code": row.item_code,
+                "qty": row.qty,
+                "warehouse": row.warehouse,
+                "valuation_rate": 0,
+                "has_batch": False,
+                "batch_no": None,
+            })
+            debug_messages.append(
+                f"🗑️ [sin lote] {row.item_code} | Qty {row.qty} | "
+                f"{row.warehouse} no está en SAP."
+            )
+
+    debug_messages.append(
+        f"🗑️ Limpieza huérfanos: {huerfanos_batch} lote(s) + "
+        f"{huerfanos_nobatch} sin lote → salidas a crear."
+    )
 
 
 def get_stock_qty_batch(item_code, warehouse, batch_no):
-    """Cantidad actual de un item con lote (SABB)."""
     result = frappe.db.sql("""
         SELECT SUM(T1.qty) AS qty
         FROM `tabSerial and Batch Bundle` T0
@@ -310,7 +596,6 @@ def get_stock_qty_batch(item_code, warehouse, batch_no):
 
 
 def get_stock_qty_no_batch(item_code, warehouse):
-    """Cantidad actual de un item sin lote (Bin)."""
     qty = frappe.db.get_value(
         "Bin",
         {"item_code": item_code, "warehouse": warehouse},
@@ -319,14 +604,95 @@ def get_stock_qty_no_batch(item_code, warehouse):
     return flt(qty) if qty is not None else 0.0
 
 
-# =========================================================================
+# =============================================================================
 #  STOCK ENTRY
-# =========================================================================
+# =============================================================================
 
-def crear_stock_entry_multiple(items, tipo="In", debug_messages=None):
+def _crear_por_grupos(items, tipo, debug_messages, run_id):
+    """
+    Crea Stock Entries homogéneos: uno para items con lote y otro para
+    items sin lote. Devuelve la cantidad total de líneas creadas.
+    """
+    if not items:
+        return 0
+
+    if not SEPARATE_SE_BY_BATCH:
+        se = crear_stock_entry_multiple(
+            items, tipo=tipo, debug_messages=debug_messages,
+            run_id=run_id, group_label=f"{tipo}-mixed",
+        )
+        return len(items) if se else 0
+
+    con_batch = [i for i in items if i.get("has_batch")]
+    sin_batch = [i for i in items if not i.get("has_batch")]
+    created = 0
+
+    if sin_batch:
+        se = crear_stock_entry_multiple(
+            sin_batch, tipo=tipo, debug_messages=debug_messages,
+            run_id=run_id, group_label=f"{tipo}-nobatch",
+        )
+        if se:
+            created += len(sin_batch)
+
+    if con_batch:
+        se = crear_stock_entry_multiple(
+            con_batch, tipo=tipo, debug_messages=debug_messages,
+            run_id=run_id, group_label=f"{tipo}-batch",
+        )
+        if se:
+            created += len(con_batch)
+
+    return created
+
+
+def _build_item_row(item, tipo, debug_messages, run_id):
+    item_code = item["item_code"]
+    qty = item["qty"]
+    batch_no = item.get("batch_no")
+    warehouse = item["warehouse"]
+    rate = item.get("valuation_rate", 0) or 0
+    has_batch = item.get("has_batch", bool(batch_no))
+
+    row = {
+        "item_code": item_code,
+        "qty": qty,
+    }
+
+    # Rate defensivo:
+    #   - Receipt (In): si rate == 0 → allow_zero_valuation_rate
+    #   - Issue  (Out): si rate == 0 → no setear basic_rate (usa valoración actual)
+    if tipo == "In":
+        if rate > 0:
+            row["basic_rate"] = rate
+        else:
+            row["basic_rate"] = 0
+            row["allow_zero_valuation_rate"] = 1
+    else:
+        if rate > 0:
+            row["basic_rate"] = rate
+
+    if has_batch and batch_no:
+        row["batch_no"] = batch_no
+        row["use_serial_batch_fields"] = 1
+
+    if tipo == "In":
+        row["t_warehouse"] = warehouse
+    else:
+        row["s_warehouse"] = warehouse
+
+    return row
+
+
+def crear_stock_entry_multiple(items, tipo="In", debug_messages=None,
+                               run_id=None, group_label=None):
+    run_id = run_id or _new_run_id("SE")
+    group_label = group_label or tipo
+
     if not items:
         if debug_messages is not None:
-            debug_messages.append(f"⚠ Lista {tipo} vacía. No se creó Stock Entry.")
+            debug_messages.append(f"⚠ Lista {tipo} vacía. No se creó SE.")
+        _log(run_id, f"SE {group_label}: lista vacía.", title_suffix="SE_EMPTY")
         return None
 
     tipo_entrada = "Material Receipt" if tipo == "In" else "Material Issue"
@@ -338,71 +704,64 @@ def crear_stock_entry_multiple(items, tipo="In", debug_messages=None):
 
         for idx, item in enumerate(items, start=1):
             try:
-                item_code    = item["item_code"]
-                qty          = item["qty"]
-                batch_no     = item.get("batch_no")
-                warehouse    = item["warehouse"]
-                rate         = item.get("valuation_rate", 0)
-                has_batch    = item.get("has_batch", bool(batch_no))
-
-                row = {
-                    "item_code": item_code,
-                    "qty": qty,
-                    "basic_rate": rate,
-                    "valuation_rate": rate,
-                }
-
-                # Solo se marca use_serial_batch_fields si realmente va con lote.
-                # Esto permite mezclar items con y sin lote en el MISMO Stock Entry.
-                if has_batch and batch_no:
-                    row["batch_no"] = batch_no
-                    row["use_serial_batch_fields"] = 1
-
-                if tipo == "In":
-                    row["t_warehouse"] = warehouse
-                else:
-                    row["s_warehouse"] = warehouse
-
+                row = _build_item_row(item, tipo, debug_messages, run_id)
                 se.append("items", row)
 
                 if debug_messages is not None:
                     debug_messages.append(
-                        f"✅ {tipo_entrada} #{idx}: {item_code} | "
-                        f"Lote: {batch_no or 'SIN LOTE'} | Qty: {qty} | {warehouse}"
+                        f"✅ {tipo_entrada} [{group_label}] #{idx}: "
+                        f"{item['item_code']} | Lote: {item.get('batch_no') or 'SIN LOTE'} | "
+                        f"Qty: {item['qty']} | Rate: {item.get('valuation_rate', 0)} | "
+                        f"{item['warehouse']}"
                     )
 
             except Exception as item_error:
                 msg = (
-                    f"Error en ítem #{idx}\n"
+                    f"Error armando ítem #{idx} [{group_label}]\n"
                     f"Item: {item.get('item_code')}\n"
                     f"Lote: {item.get('batch_no')}\n"
                     f"Cantidad: {item.get('qty')}\n"
                     f"Bodega: {item.get('warehouse')}\n"
-                    f"Detalle: {str(item_error)}"
+                    f"Detalle: {item_error}"
                 )
-                frappe.log_error(frappe.get_traceback(), msg)
+                _log(run_id, msg + "\n" + traceback.format_exc(),
+                     title_suffix="SE_ITEM_FAIL", level="error")
                 if debug_messages is not None:
                     debug_messages.append("❌ " + msg)
                 raise
 
         if not se.items:
+            _log(run_id, f"SE {group_label}: sin items luego de append.",
+                 title_suffix="SE_EMPTY")
             if debug_messages is not None:
                 debug_messages.append(f"✗ No se agregó ningún ítem al SE {tipo_entrada}.")
             return None
 
         se.flags.ignore_permissions = True
+        _log(run_id, f"SE {group_label}: insert() n={len(se.items)}",
+             title_suffix="SE_INSERT")
         se.insert(ignore_permissions=True)
+        _log(run_id, f"SE {group_label}: insert OK name={se.name}; submit()...",
+             title_suffix="SE_SUBMIT")
         se.submit()
+        _log(run_id, f"SE {group_label}: submit OK name={se.name}",
+             title_suffix="SE_OK")
 
         if debug_messages is not None:
             debug_messages.append(
-                f"🚚 Stock Entry creado: {se.name} ({tipo_entrada}) con {len(se.items)} ítems."
+                f"🚚 Stock Entry creado: {se.name} ({tipo_entrada}, {group_label}) "
+                f"con {len(se.items)} ítems."
             )
         return se
 
     except Exception as e:
-        msg = f"Error creando Stock Entry ({tipo_entrada}): {e}"
-        frappe.log_error(frappe.get_traceback(), msg)
+        _log(
+            run_id,
+            f"SE {group_label}: FALLO tipo={tipo_entrada} n={len(items)}\n"
+            f"{traceback.format_exc()}",
+            title_suffix="SE_FAIL",
+            level="error",
+        )
         if debug_messages is not None:
-            debug_messages.append("❌ " + msg)
+            debug_messages.append(f"❌ SE {group_label} FALLO: {e}")
         raise
