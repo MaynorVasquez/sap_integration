@@ -590,11 +590,11 @@ def _limpiar_huerfanos(vistos_en_sap, items_out, debug_messages, run_id=None):
 def get_stock_qty_batch(item_code, warehouse, batch_no):
     """
     Stock neto real de un lote vía API nativa de ERPNext.
-    - Usa get_batch_qty con for_stock_levels=True → lee SLE internamente
-    - Es exactamente la cantidad que ERPNext validará al submit
-    - Cero riesgo de divergencia por dirección de SABB, cancelaciones, etc.
+    - get_batch_qty con for_stock_levels=True lee SLE y SABB correctamente en v15
+    - Devuelve el neto (Inward - Outward), no la suma absoluta
+    - Es exactamente lo que ERPNext valida en submit
 
-    Retorna float. Nunca lanza por stock inexistente (devuelve 0.0).
+    Nunca lanza por batch inexistente: devuelve 0.0.
     """
     try:
         qty = get_batch_qty(
@@ -605,8 +605,6 @@ def get_stock_qty_batch(item_code, warehouse, batch_no):
         )
         return flt(qty or 0)
     except Exception:
-        # Si el batch no existe o hay un dato raro, tratamos como 0
-        # y logueamos para diagnóstico (no rompemos la sincronización).
         frappe.log_error(
             message=frappe.get_traceback(),
             title=f"get_stock_qty_batch falló: {item_code} / {batch_no} / {warehouse}",
@@ -623,61 +621,6 @@ def get_stock_qty_no_batch(item_code, warehouse):
     return flt(qty) if qty is not None else 0.0
 
 
-def _get_batch_stock_map(keys):
-    """
-    keys: list of (item_code, warehouse, batch_no) tuples.
-    Devuelve dict {(item_code, warehouse, batch_no): qty_neta_SLE}.
-    Una sola query agrupada → eficiente para cientos de items.
-    """
-    if not keys:
-        return {}
-    items_set   = list({k[0] for k in keys})
-    wh_set      = list({k[1] for k in keys})
-    batch_set   = list({k[2] for k in keys})
-
-    ph_i = ", ".join(["%s"] * len(items_set))
-    ph_w = ", ".join(["%s"] * len(wh_set))
-    ph_b = ", ".join(["%s"] * len(batch_set))
-
-    rows = frappe.db.sql(f"""
-        SELECT item_code, warehouse, batch_no, SUM(actual_qty) AS qty
-        FROM `tabStock Ledger Entry`
-        WHERE is_cancelled = 0
-          AND item_code IN ({ph_i})
-          AND warehouse IN ({ph_w})
-          AND batch_no IN ({ph_b})
-        GROUP BY item_code, warehouse, batch_no
-    """, tuple(items_set + wh_set + batch_set), as_dict=True)
-
-    return {
-        (r.item_code, r.warehouse, r.batch_no): flt(r.qty or 0)
-        for r in rows
-    }
-
-
-def _get_nobatch_stock_map(keys):
-    """
-    keys: list of (item_code, warehouse) tuples.
-    Devuelve dict {(item_code, warehouse): qty_neta_Bin}.
-    """
-    if not keys:
-        return {}
-    items_set = list({k[0] for k in keys})
-    wh_set    = list({k[1] for k in keys})
-
-    ph_i = ", ".join(["%s"] * len(items_set))
-    ph_w = ", ".join(["%s"] * len(wh_set))
-
-    rows = frappe.db.sql(f"""
-        SELECT item_code, warehouse, actual_qty AS qty
-        FROM `tabBin`
-        WHERE item_code IN ({ph_i})
-          AND warehouse IN ({ph_w})
-    """, tuple(items_set + wh_set), as_dict=True)
-
-    return {(r.item_code, r.warehouse): flt(r.qty or 0) for r in rows}
-
-
 def _ajustar_salidas_a_stock_real(items_out, debug_messages, run_id):
     """
     Antes de crear el SE Out, ajusta cantidades al stock real disponible.
@@ -685,7 +628,8 @@ def _ajustar_salidas_a_stock_real(items_out, debug_messages, run_id):
     Estrategia:
       1. Agrupar por (item_code, batch_no, warehouse) — mismo key que
          ERPNext usa al validar submit.
-      2. Query net stock real (SLE para batch, Bin para no-batch).
+      2. Stock real por grupo vía get_stock_qty_batch / get_stock_qty_no_batch
+         (MISMAS fuentes que _preparar_registro → consistencia total).
       3. Si stock_real <= 0 → omitir grupo entero.
       4. Si suma_deseada > stock_real → recortar proporcionalmente.
       5. Si suma_deseada <= stock_real → dejar tal cual.
@@ -701,32 +645,22 @@ def _ajustar_salidas_a_stock_real(items_out, debug_messages, run_id):
         key = (item["item_code"], item.get("batch_no"), item["warehouse"])
         grupos[key].append(item)
 
-    # Precargar stock real en 2 queries agrupadas (no N queries)
-    batch_keys = [
-        (item_code, warehouse, batch_no)
-        for (item_code, batch_no, warehouse) in grupos.keys()
-        if batch_no
-    ]
-    nobatch_keys = [
-        (item_code, warehouse)
-        for (item_code, batch_no, warehouse) in grupos.keys()
-        if not batch_no
-    ]
-
-    stock_batch   = _get_batch_stock_map(batch_keys)
-    stock_nobatch = _get_nobatch_stock_map(nobatch_keys)
-
     resultado = []
     ajustados = 0
-    omitidos  = 0
+    omitidos = 0
+    all_zero = True  # detectar si TODOS los grupos devolvieron stock 0
 
     for (item_code, batch_no, warehouse), items in grupos.items():
         qty_deseada = sum(flt(i["qty"]) for i in items)
 
+        # MISMA fuente que _preparar_registro → sin divergencia
         if batch_no:
-            stock_real = stock_batch.get((item_code, warehouse, batch_no), 0.0)
+            stock_real = get_stock_qty_batch(item_code, warehouse, batch_no)
         else:
-            stock_real = stock_nobatch.get((item_code, warehouse), 0.0)
+            stock_real = get_stock_qty_no_batch(item_code, warehouse)
+
+        if stock_real > 0:
+            all_zero = False
 
         if stock_real <= 0:
             omitidos += 1
@@ -768,6 +702,17 @@ def _ajustar_salidas_a_stock_real(items_out, debug_messages, run_id):
             item_ajustado["qty"] = nueva_qty
             resultado.append(item_ajustado)
             qty_asignada += nueva_qty
+
+    # Alerta si TODO devolvió 0 → indicaría que el bug de fuente de stock volvió
+    if grupos and all_zero and omitidos == len(grupos):
+        _log(
+            run_id,
+            f"🚨 ALERTA: TODAS las {len(grupos)} salidas tienen stock_real=0. "
+            f"Posible regresión en la fuente de stock "
+            f"(revisar get_batch_qty / Bin).",
+            title_suffix="SALIDA_ALERTA_TODAS_CERO",
+            level="error",
+        )
 
     if ajustados or omitidos:
         _log(
