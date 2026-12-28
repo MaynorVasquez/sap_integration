@@ -222,7 +222,7 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
             item_row.get("t_warehouse") if item_row.get("is_finished_item")
             else item_row.get("s_warehouse")
         )
-        qty_esperada = flt(item_row.transfer_qty or item_row.stock_qty or item_row.qty)
+        qty_esperada = flt(item_row.transfer_qty or item_row.qty or 0)
 
         bundle_name = crear_paquete_de_lotes(
             item_code=item_row.item_code,
