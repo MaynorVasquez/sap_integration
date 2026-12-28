@@ -812,6 +812,7 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
 
     doc = frappe.get_doc(dato_lista)
     doc.flags.ignore_permissions = True
+    doc.flags.ignore_validate    = True
     doc.insert()
 
     _asignar_bundles(doc, items_stock_entry, company, sap_id)
@@ -917,6 +918,7 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
 
     doc = frappe.get_doc(dato_lista)
     doc.flags.ignore_permissions = True
+    doc.flags.ignore_validate    = True
     doc.insert()
 
     _asignar_bundles(doc, items_stock_entry, company, sap_id)

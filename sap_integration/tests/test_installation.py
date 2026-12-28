@@ -5,6 +5,7 @@ import frappe
 from frappe.model.document import get_controller
 from frappe.tests import IntegrationTestCase
 
+from sap_integration.install import PRODUCTION_RETURN_TYPE
 from sap_integration.overrides.delivery_note import SAPDeliveryNoteMixin
 from sap_integration.overrides.stock_entry import SAPStockEntryMixin
 from sap_integration.utils.validate_expired_date import SAPSalesInvoiceMixin
@@ -36,3 +37,14 @@ class TestInstallation(IntegrationTestCase):
             ("Stock Entry", SAPStockEntryMixin),
         ):
             self.assertTrue(issubclass(get_controller(doctype), mixin), doctype)
+
+    def test_purchase_receipt_and_production_return_are_available(self):
+        self.assertTrue(frappe.db.exists("DocType", "Mapeo entrada de compras SAP"))
+        self.assertTrue(frappe.db.exists("DocType", "Sincronizacion entrada compras SAP"))
+        schedule = frappe.db.get_value(
+            "Scheduled Job Type",
+            {"method": "sap_integration.api.sap_entrada_compras_erpnext.sincronizar_recibo_compra"},
+            "cron_format",
+        )
+        self.assertEqual(schedule, "0 * * * *")
+        self.assertEqual(frappe.db.get_value("Stock Entry Type", PRODUCTION_RETURN_TYPE, "purpose"), "Material Receipt")

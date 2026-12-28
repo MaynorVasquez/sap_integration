@@ -49,6 +49,8 @@ def sincronizar_clientes_desde_sap(docname=None):
 def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
     sap_key_field = mapeo_lista["key_field"]  
     erp_key_field = mapeo_lista["erp_key_field"]
+    processed = 0
+    failed = 0
     for lista_mapeo in registros_sap:
         try:
                 
@@ -223,6 +225,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
                 doc.flags.ignore_permissions = True 
                 doc.insert()
                 frappe.db.commit()
+                processed += 1
                 procesar_direcciones(lista_mapeo,mapeo_lista,doctype,company, debug_messages)
                 cardcode_erpnext = frappe.get_value(
                     doctype,
@@ -234,11 +237,16 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
                 )
                 # sync_tracker_update(doctype_synctracker, cardcode_erpnext, company,update_datetime)
         except Exception as e:
+            failed += 1
             frappe.log_error(
                 title=f"Error al procesar dato {sap_id}: {str(e)}" 
             )
             continue
-    return None, None
+    return {
+        "processed": processed,
+        "failed": failed,
+        "complete": failed == 0,
+    }
 
 def procesar_direcciones(lista_mapeo, mapeo_lista, doctype,company, debug_messages):
 

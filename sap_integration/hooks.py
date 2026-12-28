@@ -8,6 +8,9 @@ app_license = "mit"
 
 required_apps = ["erpnext"]
 
+after_sync = "sap_integration.install.ensure_production_return_type"
+after_migrate = "sap_integration.install.ensure_production_return_type"
+
 app_home = "/desk/sap-integration/sap-integration"
 add_to_apps_screen = [
     {
@@ -69,6 +72,9 @@ scheduler_events = {
         "*/20 * * * *": [
             "sap_integration.api.sap_emision_produccion_erpnext.sincronizar_emision_produccion"
         ],
+        "0 * * * *": [
+            "sap_integration.api.sap_entrada_compras_erpnext.sincronizar_recibo_compra"
+        ],
         #job que se actualiza a las 00:00 todos los días para sincronizar el BOM de SAP a ERPNext
         "0 0 * * *": [
             "sap_integration.api.sap_bom.sincronizar_bom_sap"
@@ -120,6 +126,11 @@ fixtures = [
                 "POS Profile-custom_serie_sap",
                 "Price List-custom_company",
                 "Price List-custom_pricelistno",
+                "Purchase Receipt Item-custom_linenum",
+                "Purchase Receipt-custom_docentry",
+                "Purchase Receipt-custom_docnum",
+                "Purchase Receipt-custom_docobjectcode",
+                "Purchase Taxes and Charges Template-custom_taxcode",
                 "Sales Invoice Item-custom_linenum",
                 "Sales Invoice-custom_comments",
                 "Sales Invoice-custom_docentry",

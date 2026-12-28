@@ -18,6 +18,7 @@ from sap_integration.api import (
 )
 from sap_integration.overrides.delivery_note import SAPDeliveryNoteMixin
 from sap_integration.overrides.stock_entry import SAPStockEntryMixin
+from sap_integration.utils import helpers
 from sap_integration.utils import procesar_empresa_individual as company_processor
 from sap_integration.utils.sync_safety import (
     calculate_stock_shortfall,
@@ -56,15 +57,28 @@ class TestSyncSafety(unittest.TestCase):
         self.assertFalse(is_cancelled_source_document("csNo"))
 
     def test_stock_read_error_is_not_converted_to_zero(self):
-        database = Mock()
-        database.sql.side_effect = RuntimeError("database unavailable")
-
         with (
-            patch.object(sap_stock.frappe, "db", database),
-            patch.object(sap_stock.frappe, "log_error"),
-            self.assertRaises(RuntimeError),
+            patch.object(helpers, "get_batch_qty", side_effect=RuntimeError("database unavailable")),
+            self.assertRaisesRegex(RuntimeError, "database unavailable"),
         ):
             sap_stock.get_stock_qty_batch("ITEM-1", "WAREHOUSE-1", "BATCH-1")
+
+    def test_failed_inventory_read_stops_cleanup_and_stock_adjustments(self):
+        db = Mock()
+        with (
+            patch.object(sap_stock, "_new_run_id", return_value="TEST"),
+            patch.object(sap_stock, "_log"),
+            patch.object(sap_stock.frappe, "db", db),
+            patch.object(sap_stock, "_preparar_registro", side_effect=RuntimeError("database unavailable")),
+            patch.object(sap_stock, "_limpiar_huerfanos") as cleanup,
+            patch.object(sap_stock, "_crear_por_grupos") as create_entries,
+            self.assertRaises(RuntimeError),
+        ):
+            sap_stock.procesar_datos([{"ItemCode": "ITEM-1"}], {}, "Stock Entry", "COMPANY-1", [])
+
+        db.rollback.assert_called_once_with()
+        cleanup.assert_not_called()
+        create_entries.assert_not_called()
 
     def test_failed_sap_login_closes_session(self):
         session = Mock()
@@ -133,6 +147,7 @@ class TestSyncSafety(unittest.TestCase):
                     }
                 ],
                 tipo="In",
+                run_id="TEST",
             )
 
         database.commit.assert_not_called()

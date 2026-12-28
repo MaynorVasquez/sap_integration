@@ -2,6 +2,7 @@ import frappe
 import json
 import traceback
 from frappe.utils import get_datetime, getdate, today, nowdate, add_days,flt
+from sap_integration.utils.helpers import obtener_o_crear_batch
 from sap_integration.utils.procesar_empresa_individual import procesar_empresa_individual
 from sap_integration.api.sap_auth import get_credentials, login_sap
 from erpnext.stock.doctype.batch.batch import get_batch_qty 
@@ -414,37 +415,6 @@ def _obtener_stock_lote(item_code, warehouse, batch_no):
         )
         raise
 
-
-def obtener_o_crear_batch(item_code, expiry_date=None, custom_batchnum=None):
-    if not custom_batchnum:
-        return None
-
-    batch_name = frappe.db.get_value(
-        "Batch",
-        {"custom_batchnum": custom_batchnum, "item": item_code},
-        "name",
-    )
-    if batch_name:
-        return batch_name
-
-    batch_no = f"{item_code}-{custom_batchnum}"
-
-    if expiry_date:
-        expiry_date = str(expiry_date).strip()
-        if "T" in expiry_date:
-            expiry_date = expiry_date.split("T")[0]
-        if getdate(expiry_date) < getdate(today()):
-            expiry_date = add_days(getdate(nowdate()), 5)
-
-    batch_doc = frappe.get_doc({
-        "doctype":         "Batch",
-        "batch_id":        batch_no,
-        "item":            item_code,
-        "expiry_date":     expiry_date,
-        "custom_batchnum": custom_batchnum,
-    })
-    batch_doc.insert(ignore_permissions=True)
-    return batch_doc.name
 
 def _requiere_batch(lineas_sap, company):
     """True si al menos un ítem existente en ERPNext maneja lotes."""

@@ -284,7 +284,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Mapeo datos transaccionales",
-   "link_count": 7,
+   "link_count": 8,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -362,8 +362,18 @@
   {
    "hidden": 0,
    "is_query_report": 0,
+   "label": "Mapeo entrada de compras SAP",
+   "link_count": 0,
+   "link_to": "Mapeo entrada de compras SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
    "label": "Sincronizar Datos transaccionales",
-   "link_count": 6,
+   "link_count": 7,
    "link_type": "DocType",
    "onboard": 0,
    "type": "Card Break"
@@ -424,6 +434,16 @@
    "label": "Facturas",
    "link_count": 0,
    "link_to": "Sincronizacion Facturas SAP",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Entrada de compras",
+   "link_count": 0,
+   "link_to": "Sincronizacion entrada compras SAP",
    "link_type": "DocType",
    "onboard": 0,
    "type": "Link"
