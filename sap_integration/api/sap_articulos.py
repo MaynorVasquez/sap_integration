@@ -113,6 +113,8 @@ def _coerce_sap_value(valor, erp_field, doctype="Item"):
 def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
     sap_key_field = mapeo_lista["key_field"]  
     erp_key_field = mapeo_lista["erp_key_field"]
+    processed = 0
+    failed = 0
     for lista_mapeo in registros_sap:
         try:     
             sap_id = lista_mapeo.get(sap_key_field)
@@ -260,6 +262,18 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
             if dato_existente:
 
                 doc = frappe.get_doc(doctype, dato_existente[0].name)
+
+                # --- NUEVO: proteger cambio de stock_uom si ya hay transacciones ---
+                if "stock_uom" in dato_lista and dato_lista["stock_uom"] != doc.stock_uom:
+                    tiene_movimientos = frappe.db.exists(
+                        "Stock Ledger Entry", {"item_code": doc.name, "is_cancelled": 0}
+                    )
+                    if tiene_movimientos:
+                        dato_lista.pop("stock_uom", None)
+                        debug_messages.append(
+                            f"[{doc.name}] stock_uom NO actualizado: el ítem ya tiene transacciones"
+                        )
+
                 for campo, valor in dato_lista.items():
                     if campo != "name":
                         doc.set(campo, valor)
@@ -275,6 +289,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
                 doc.flags.ignore_permissions = True 
                 doc.save()
                 frappe.db.commit()
+                processed += 1
                 # sync_tracker_update(doctype_synctracker, nuevo_nombre, company,update_datetime)
                 sincronizar_uoms(doc, lista_mapeo, company)
                 sincronizar_articulo_precio(nuevo_nombre, lista_mapeo, company)
@@ -299,14 +314,32 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company,debug_messages):
                 doc.flags.ignore_permissions = True 
                 doc.insert()
                 frappe.db.commit()
+                processed += 1
                 # sync_tracker_update(doctype_synctracker, nuevo_nombre, company,update_datetime)        
         except Exception as e:
-            frappe.log_error(
-                title=f"Error al procesar dato {sap_id}: {str(e)}" 
-            )
-            debug_messages.append(f"Error en {sap_id}: {str(e)}")
+            # Log seguro: title truncado a 140 y siempre con mensaje
+            try:
+                failed += 1
+                title = f"Sync Item {sap_id}: error"[:140]
+                message = (
+                    f"Error procesando artículo SAP {sap_id} (company={company}):\n"
+                    f"{type(e).__name__}: {e}\n\n"
+                    f"{traceback.format_exc()}"
+                )
+                frappe.log_error(message=message, title=title)
+            except Exception:
+                # Nunca dejar que el log rompa el bucle
+                frappe.logger("sap_integration").exception(
+                    f"Fallo log_error para SAP ID {sap_id}"
+                )
+
+            debug_messages.append(f"Error en {sap_id}: {type(e).__name__}: {e}")
             continue
-    return None, None
+    return {
+        "processed": processed,
+        "failed": failed,
+        "complete": failed == 0,
+    }
 
 def sincronizar_uoms(item_doc, lista_mapeo, company):
     try:
