@@ -88,13 +88,14 @@ def _resolver_item_uom(uom_code, company):
                 )
     return uom_erpnext
 
-def _resolver_item_factor_conversion(uom_erpnext):
+def _resolver_item_factor_conversion(uom_erpnext, stock_uom):
     if not uom_erpnext:
         return
     factor_conversion = frappe.get_value(
                     "UOM Conversion Factor",
                     filters={
                         "from_uom": uom_erpnext,
+                        "to_uom":   stock_uom,
                     },
                     fieldname="value"
                 )
@@ -725,7 +726,8 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
         uom_erpnext = _resolver_item_uom(uom_sap, company)
-        factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
+        stock_uom         = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext, stock_uom)
         qty_linea = round(float(linea.get("Quantity", 0) or 0), 6)
 
         if not item_erp or not almacen_erp:
@@ -839,7 +841,8 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
         item_erp    = _resolver_item_erpnext(item_sap, company)
         almacen_erp = _resolver_almacen_erpnext(linea.get("WarehouseCode"), company)
         uom_erpnext = _resolver_item_uom(uom_sap, company)
-        factor_conversion = _resolver_item_factor_conversion(uom_erpnext)
+        stock_uom         = frappe.db.get_value("Item", item_erp, "stock_uom") or uom_erpnext
+        factor_conversion = _resolver_item_factor_conversion(uom_erpnext, stock_uom)
         qty_linea = round(float(linea.get("Quantity", 0) or 0), 6)
 
         if not item_erp or not almacen_erp:
