@@ -88,18 +88,22 @@ def _resolver_item_uom(uom_code, company):
                 )
     return uom_erpnext
 
-def _resolver_item_factor_conversion(uom_erpnext, stock_uom):
+def _resolver_item_factor_conversion(uom_erpnext, item_code=None):
     if not uom_erpnext:
-        return
-    factor_conversion = frappe.get_value(
-                    "UOM Conversion Factor",
-                    filters={
-                        "from_uom": uom_erpnext,
-                        "to_uom":   stock_uom,
-                    },
-                    fieldname="value"
-                )
-    return factor_conversion
+        return 1
+    if not item_code:
+        return 1
+
+    stock_uom = frappe.db.get_value("Item", item_code, "stock_uom")
+    if stock_uom == uom_erpnext:
+        return 1   # conversión 1:1, no hay registro en la tabla
+
+    value = frappe.get_value(
+        "UOM Conversion Factor",
+        filters={"from_uom": uom_erpnext, "to_uom": stock_uom},
+        fieldname="value",
+    )
+    return flt(value) or 1
 
 
 
@@ -223,7 +227,7 @@ def _asignar_bundles(doc, items_stock_entry, company, sap_id):
             item_row.get("t_warehouse") if item_row.get("is_finished_item")
             else item_row.get("s_warehouse")
         )
-        qty_esperada = flt(item_row.transfer_qty or item_row.qty or 0)
+        qty_esperada = flt(item_row.transfer_qty or item_row.qty)
 
         bundle_name = crear_paquete_de_lotes(
             item_code=item_row.item_code,
@@ -814,7 +818,6 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
 
     doc = frappe.get_doc(dato_lista)
     doc.flags.ignore_permissions = True
-    doc.flags.ignore_validate    = True
     doc.insert()
 
     _asignar_bundles(doc, items_stock_entry, company, sap_id)
@@ -921,7 +924,6 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
 
     doc = frappe.get_doc(dato_lista)
     doc.flags.ignore_permissions = True
-    doc.flags.ignore_validate    = True
     doc.insert()
 
     _asignar_bundles(doc, items_stock_entry, company, sap_id)
