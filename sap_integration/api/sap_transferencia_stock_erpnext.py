@@ -27,10 +27,16 @@ def sincronizar_transferencia_stock(docname=None):
 
     for empresa in config.company_detalle:
         resultado = procesar_empresa_individual(
-            config, empresa, docname, procesar_datos,
-            doctype_logs, doctype_target, doctype_mapeo,
-            key_sap, key_erpnext,
-            campos_delta=campos_delta,
+                                config, 
+                                empresa, 
+                                docname, 
+                                procesar_datos,
+                                doctype_logs, 
+                                doctype_target, 
+                                doctype_mapeo,
+                                key_sap, 
+                                key_erpnext,
+                                campos_delta=campos_delta,
         )
         resultados.append({
             "company":   empresa.company,
@@ -610,9 +616,8 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
     campos_head   = mapeo_lista.get("sap_fields", {}).get("head", {})
     campos_lineas = mapeo_lista.get("sap_fields", {}).get("DocumentLines", {})
 
-    procesados = 0
-    errores    = 0
-    omitidos   = 0
+    processed = 0
+    failed    = 0
 
     for lista_mapeo in registros_sap:
         sap_id = None
@@ -625,7 +630,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                     message=json.dumps(lista_mapeo, indent=2, default=str),
                     title="Transferencia de Stock DocEntry SAP",
                 )
-                errores += 1
+                failed += 1
                 continue
 
             # ---------- 1. Líneas del listado ----------
@@ -636,7 +641,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                     title=f"Transferencia de Stock {sap_id}: sin líneas",
                     sap_id=sap_id,
                 )
-                errores += 1
+                failed += 1
                 continue
 
             # ---------- 2. Fetch por DocEntry (solo si hay ítems con lote) ----------
@@ -654,7 +659,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                         title=f"Transferencia de Stock {sap_id}: fetch completo falló",
                         sap_id=sap_id,
                     )
-                    errores += 1
+                    failed += 1
                     continue
 
 
@@ -738,7 +743,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
             )
             if existente:
                 print(f"Stock Entry para emision {sap_id} ya existe ({existente}). Se omite.")
-                omitidos += 1
+                failed += 1
                 continue
 
             # ---------- 7. Reposición ANTES del insert ----------
@@ -758,7 +763,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
             doc.flags.ignore_permissions = True
             doc.submit()
             frappe.db.commit()
-            procesados += 1
+            processed += 1
 
         except Exception:
             try:
@@ -770,12 +775,11 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                 title=f"Sync SE DocEntry: {sap_id} --- DocNum: {sap_docnum}",
                 sap_id=sap_id,
             )
-            errores += 1
+            failed += 1
             continue
 
     return {
-        "procesados": procesados,
-        "errores":    errores,
-        "omitidos":   omitidos,
-        "total":      len(registros_sap),
+        "processed": processed,
+        "failed": failed,
+        "complete": failed == 0,
     }

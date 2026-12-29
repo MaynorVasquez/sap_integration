@@ -583,11 +583,8 @@ def _obtener_stock_item(item_code, warehouse):
         "actual_qty",
     ) or 0)
 
+
 def _reponer_stock_faltante(items_stock_entry, company, sap_id):
-    """
-    Ítems SIN lote: repone stock o valoración antes del insert.
-    Debe llamarse ANTES de doc.insert().
-    """
     for row in items_stock_entry:
         if row.get("_has_batch"):
             continue
@@ -600,25 +597,17 @@ def _reponer_stock_faltante(items_stock_entry, company, sap_id):
             continue
 
         disponible = _obtener_stock_item(item_code, warehouse)
-        valuacion  = _obtener_valuation_rate(item_code, warehouse)
 
-        qty_a_reponer = 0.0
-        if disponible < qty:
-            qty_a_reponer = qty - disponible
-        elif valuacion <= 0:
-            # Hay stock, pero sin valoración: traemos la cantidad requerida
-            # a costo SAP para que la valoración deje de ser cero.
-            qty_a_reponer = qty
-
-        if qty_a_reponer <= 0:
+        # Solo reponer si falta cantidad real.
+        # La valoración 0 NO justifica un receipt (rompe el neto del inventario).
+        if disponible >= qty:
             continue
 
+        qty_a_reponer = qty - disponible
         valuation_rate = _calcular_valuation_rate_sap(row, company)
-        print(
-            f"🔁 Reposición {item_code} en {warehouse}: "
-            f"{qty_a_reponer} @ {valuation_rate} "
-            f"(disp {disponible}, val {valuacion}, req {qty})"
-        )
+        print(f"🔁 Reposición {item_code} en {warehouse}: "
+              f"{qty_a_reponer} @ {valuation_rate} "
+              f"(disp {disponible}, req {qty})")
         _crear_stock_entry_entrada(
             item_code=item_code,
             qty=qty_a_reponer,
@@ -656,23 +645,15 @@ def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
                 )
 
             disponible = _obtener_stock_lote(item_code, warehouse, batch_name)
-            valuacion  = _obtener_valuation_rate(item_code, warehouse, batch_name)
 
-            qty_a_reponer = 0.0
-            if disponible < qty_lote:
-                qty_a_reponer = qty_lote - disponible
-            elif valuacion <= 0:
-                qty_a_reponer = qty_lote
-
-            if qty_a_reponer <= 0:
+            if disponible >= qty_lote:
                 continue
 
+            qty_a_reponer = qty_lote - disponible
             valuation_rate = _calcular_valuation_rate_sap(row, company)
-            print(
-                f"🔁 Reposición lote {batch_name} ({item_code}) en {warehouse}: "
+            print(f"🔁 Reposición lote {batch_name} ({item_code}) en {warehouse}: "
                 f"{qty_a_reponer} @ {valuation_rate} "
-                f"(disp {disponible}, val {valuacion}, req {qty_lote})"
-            )
+                f"(disp {disponible}, req {qty_lote})")
             _crear_stock_entry_entrada(
                 item_code=item_code,
                 qty=qty_a_reponer,
@@ -779,6 +760,7 @@ def _procesar_salida_produccion(lista_mapeo, lineas_sap, campos_head,campos_line
                 item_row["_sap_cost"]          = flt(sap_cost)
                 item_row["_sap_cost_currency"] = linea.get("Currency")
                 item_row["_sap_cost_factor"]   = factor
+                item_row["valuation_rate"] = flt(sap_cost) / factor
 
         items_stock_entry.append(item_row)
 
@@ -891,6 +873,7 @@ def _procesar_salida_ajuste(lista_mapeo, lineas_sap, campos_head, campos_lineas,
                 item_row["_sap_cost"]          = flt(sap_cost)
                 item_row["_sap_cost_currency"] = linea.get("Currency")
                 item_row["_sap_cost_factor"]   = factor
+                item_row["valuation_rate"] = flt(sap_cost) / factor
 
         items_stock_entry.append(item_row)
 
