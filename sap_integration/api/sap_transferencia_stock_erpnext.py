@@ -230,15 +230,12 @@ def _reponer_stock_faltante(items_stock_entry, company, sap_id):
         valuacion  = _obtener_valuation_rate(item_code, warehouse)
 
         qty_a_reponer = 0.0
-        if disponible < qty:
-            qty_a_reponer = qty - disponible
-        elif valuacion <= 0:
-            # Hay stock, pero sin valoración: traemos la cantidad requerida
-            # a costo SAP para que la valoración deje de ser cero.
-            qty_a_reponer = qty
-
-        if qty_a_reponer <= 0:
+        # Solo reponer si falta cantidad real.
+        # La valoración 0 NO justifica un receipt (rompe el neto del inventario).
+        if disponible >= qty:
             continue
+
+        qty_a_reponer = qty - disponible
 
         valuation_rate = _calcular_valuation_rate_sap(row, company)
         print(
@@ -291,13 +288,12 @@ def _reponer_lotes_faltantes(items_stock_entry, company, sap_id):
         valuacion  = _obtener_valuation_rate(item_code, warehouse, batch_name)
 
         qty_a_reponer = 0.0
-        if disponible < qty_total:
-            qty_a_reponer = qty_total - disponible
-        elif valuacion <= 0:
-            qty_a_reponer = qty_total
-
-        if qty_a_reponer <= 0:
+        # Solo reponer si falta cantidad real.
+        # La valoración 0 NO justifica un receipt (rompe el neto del inventario).
+        if disponible >= qty_total:
             continue
+
+        qty_a_reponer = qty_total  - disponible
 
         valuation_rate = _calcular_valuation_rate_sap(ref_row[(item_code, warehouse, batch_name)], company)
         print(
@@ -719,6 +715,7 @@ def procesar_datos(registros_sap, mapeo_lista, doctype, company, debug_messages)
                         item_row["_sap_cost"]          = flt(sap_cost)
                         item_row["_sap_cost_currency"] = linea.get("Currency")
                         item_row["_sap_cost_factor"]   = factor
+                        item_row["valuation_rate"] = flt(sap_cost) / factor
 
                 items_stock_entry.append(item_row)
 
